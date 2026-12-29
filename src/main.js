@@ -38,6 +38,11 @@ const state = {
   text: '',
   correctChars: 0,
   errorActive: false,
+  streak: 0,
+  wrongStreak: 0,
+  retroBoost: false,
+  blastTimer: 0,
+  popups: [], // { text, color, ox, rise, life }
   startTimeMs: 0,
   endTimeMs: 0,
   serverOffsetMs: 0,
@@ -266,6 +271,11 @@ function enterRaceState(heat, text) {
   const me = state.racers.find((r) => r.roll === state.roll);
   state.correctChars = me ? me.correctChars : 0;
   state.errorActive = me ? Boolean(me.errorActive) : false;
+  state.streak = 0;
+  state.wrongStreak = 0;
+  state.retroBoost = false;
+  state.blastTimer = 0;
+  state.popups = [];
 
   // Reset visual car smoothing on fresh start / rerun so cars snap to start line
   state.smoothProgress.clear();
@@ -552,12 +562,12 @@ function render() {
 
   if (state.screen === 'race') {
     const trackInfo = getTrackById(state.trackId);
-    const stageLine = `${state.stageLabel} · Heat ${state.heatNumber} · ${trackInfo.name}`;
+    const stageLine = `${state.stageLabel} · Heat ${state.heatNumber} · LAP 1/3 · ${trackInfo.name}`;
     // Strictly: stage micro-label + timer, up to 5 cars on track, and 1 line of text
     app.innerHTML = `
       <main class="race-screen">
         <div class="timer-wrap">
-          <div class="stage-micro">${escapeHtml(stageLine)}</div>
+          <div class="stage-micro" id="stage-micro-el">${escapeHtml(stageLine)}</div>
           <div class="timer-display" id="timer-el">2:00</div>
           <div class="timer-bar"><div class="timer-bar-fill" id="timer-bar-fill"></div></div>
         </div>
@@ -769,51 +779,78 @@ function startTrackLoop() {
     updateClock();
 
     const racers = (state.racers || []).slice(0, 5);
-    const maxChars = Math.max(120, ...racers.map((r) => r.correctChars || 0), state.correctChars || 0);
-    const trackScale = Math.max(250, maxChars * 1.15);
     const leaderWpm = Math.max(20, ...racers.map((r) => r.wpm || 0));
 
+    // 3-Lap rotating road progress based on elapsed race time (each 40s = 1 lap)
+    const nowServer = Date.now() + state.serverOffsetMs;
+    const totalDur = Math.max(1000, state.endTimeMs - state.startTimeMs);
+    const elapsedNorm = state.phase === 'running'
+      ? Math.max(0, Math.min(1, (nowServer - state.startTimeMs) / totalDur))
+      : 0;
+    const currentLap = Math.min(3, Math.floor(elapsedNorm * 3) + 1);
+    const lapPhase = (elapsedNorm * 3) % 1;
+    const stageEl = document.getElementById('stage-micro-el');
+    if (stageEl && state.screen === 'race') {
+      stageEl.textContent = `${state.stageLabel} · Heat ${state.heatNumber} · LAP ${currentLap}/3 · ${getTrackById(state.trackId).name}`;
+    }
+
+    // Decay popups & explosion timer smoothly
+    if (state.blastTimer > 0) state.blastTimer = Math.max(0, state.blastTimer - dt * 1.9);
+    for (const pop of state.popups) {
+      pop.rise += dt * 42;
+      pop.life -= dt * 1.45;
+    }
+    state.popups = state.popups.filter((p) => p.life > 0);
+
+    const speedMult = state.retroBoost ? 1.55 : 1.0;
     if (state.phase === 'running') {
-      worldScroll += dt * (110 + leaderWpm * 2.8);
+      worldScroll += dt * (110 + leaderWpm * 2.8) * speedMult;
     } else if (state.phase === 'countdown') {
       worldScroll += dt * 45;
     }
 
+    // Spread racers cleanly across each lap (0..1) relative to current lap pace
+    const maxChars = Math.max(60, ...racers.map((r) => r.correctChars || 0), state.correctChars || 0);
+
     const mappedRacers = racers.map((r, idx) => {
-      const targetChars = r.roll === state.roll ? Math.max(state.correctChars, r.correctChars) : r.correctChars;
-      const targetNorm = Math.min(0.96, targetChars / trackScale);
-      const prevNorm = state.smoothProgress.get(r.roll) ?? 0;
+      const isMe = r.roll === state.roll;
+      const targetChars = isMe ? Math.max(state.correctChars, r.correctChars) : r.correctChars;
+      const rel = Math.max(0, Math.min(1, targetChars / (maxChars * 1.05)));
+      const targetNorm = state.phase === 'running' ? Math.max(0.04, Math.min(0.95, rel * 0.72 + lapPhase * 0.24)) : 0.04;
+      const prevNorm = state.smoothProgress.get(r.roll) ?? targetNorm;
       const smooth = prevNorm + (targetNorm - prevNorm) * Math.min(1, dt * 8);
       state.smoothProgress.set(r.roll, smooth);
 
-      const speed = state.phase === 'running' ? Math.max(3, (r.wpm || 0) * 0.24) : 1;
+      const speed = state.phase === 'running' ? Math.max(3, (r.wpm || 0) * 0.24) * (isMe && state.retroBoost ? 1.5 : 1) : 1;
       const spin = (state.wheelSpin.get(r.roll) || 0) + dt * speed;
       state.wheelSpin.set(r.roll, spin);
 
       return {
         id: r.roll,
         name: r.username || r.name || '',
-        isPlayer: r.roll === state.roll,
+        isPlayer: isMe,
         carId: r.carId || 'williams-fw46',
         paintId: getCarById(r.carId || 'williams-fw46').defaultPaint,
         progress: smooth,
         wpm: r.wpm || 0,
         wheelSpin: spin,
-        nitroActive: false,
+        nitroActive: isMe ? state.retroBoost : false,
         errorFlash: r.errorActive ? 0.75 : 0,
+        popups: isMe ? state.popups : [],
+        blastTimer: isMe ? state.blastTimer : 0,
         lane: idx,
       };
     });
 
     const me = mappedRacers.find((r) => r.isPlayer);
 
-      renderer.render(
+    renderer.render(
       {
         trackId: state.trackId || 'neon-expressway',
         worldScroll,
-        playerSpeedNorm: Math.min(1.4, leaderWpm / 85),
+        playerSpeedNorm: Math.min(1.5, (leaderWpm / 85) * speedMult),
         playerProgress: me ? me.progress : mappedRacers[0]?.progress || 0,
-        playerNitroActive: false,
+        playerNitroActive: state.retroBoost,
         compactTrack: false,
         racers: mappedRacers,
         slipstreamTarget: null,
@@ -845,15 +882,48 @@ window.addEventListener('keydown', (e) => {
   if (e.key.length === 1) {
     e.preventDefault();
     if (state.errorActive) {
+      state.wrongStreak += 1;
+      if (state.wrongStreak >= 3) {
+        state.blastTimer = 1.0;
+        state.popups.push({ text: 'BOOM!', color: '#ff2e4c', ox: 0, rise: 4, life: 1.0 });
+        state.wrongStreak = 0;
+      }
       sound.playError();
       return;
     }
     const expected = state.text[state.correctChars];
     if (e.key === expected) {
       state.correctChars += 1;
-      sound.playKey(4);
+      state.streak += 1;
+      state.wrongStreak = 0;
+      // Spawn crisp +1 pixel popup (capped for 60fps hygiene)
+      if (state.popups.length < 10) {
+        state.popups.push({
+          text: state.retroBoost ? '+1!' : '+1',
+          color: state.retroBoost ? '#ff2e4c' : '#f0f5ff',
+          ox: Math.round((Math.random() - 0.5) * 28),
+          rise: 0,
+          life: 1.0,
+        });
+      }
+      // Ignite simple retro boost on 15+ consecutive accurate keys!
+      if (!state.retroBoost && state.streak >= 15) {
+        state.retroBoost = true;
+        sound.playNitro();
+        state.popups.push({ text: 'BOOST!', color: '#ffb020', ox: 0, rise: 10, life: 1.15 });
+      } else {
+        sound.playKey(state.streak);
+      }
     } else {
       state.errorActive = true;
+      state.streak = 0;
+      state.retroBoost = false;
+      state.wrongStreak += 1;
+      if (state.wrongStreak >= 3) {
+        state.blastTimer = 1.0;
+        state.popups.push({ text: 'BOOM!', color: '#ff2e4c', ox: 0, rise: 4, life: 1.0 });
+        state.wrongStreak = 0;
+      }
       sound.playError();
     }
     updateTape();

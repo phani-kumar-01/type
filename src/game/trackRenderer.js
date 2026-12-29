@@ -711,6 +711,35 @@ export class TrackRenderer {
         time,
       });
 
+      // Pixel floating +1 / BOOST! / BOOM! effects
+      if (Array.isArray(racer.popups) && racer.popups.length) {
+        ctx.save();
+        ctx.font = '700 12px "Silkscreen", monospace';
+        ctx.textAlign = 'center';
+        for (const pop of racer.popups) {
+          ctx.globalAlpha = Math.max(0, Math.min(1, pop.life));
+          ctx.fillStyle = pop.color || '#ffffff';
+          ctx.fillText(pop.text, Math.round(clampedX + (pop.ox || 0)), Math.round(laneY - 38 * carScale - pop.rise));
+        }
+        ctx.restore();
+      }
+
+      // Pixel explosion blast particles (3 consecutive typos)
+      if (racer.blastTimer > 0) {
+        const t = racer.blastTimer;
+        const spread = (1 - t) * 44;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, t);
+        for (let b = 0; b < 10; b++) {
+          const ang = (b * Math.PI * 2) / 10;
+          const bx = Math.round(clampedX + Math.cos(ang) * spread);
+          const by = Math.round(laneY - 6 + Math.sin(ang) * spread * 0.65);
+          ctx.fillStyle = b % 3 === 0 ? '#ffffff' : b % 2 === 0 ? '#ffb020' : '#ff2e4c';
+          ctx.fillRect(bx - 4, by - 4, 8, 8);
+        }
+        ctx.restore();
+      }
+
       // Crisp pixel nameplate box
       ctx.font = `700 ${Math.max(10, Math.round(10 * carScale + 1))}px "Inter", monospace, sans-serif`;
       const tw = Math.ceil(ctx.measureText(racer.name).width) + 12;
