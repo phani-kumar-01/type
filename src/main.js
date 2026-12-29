@@ -38,6 +38,8 @@ const state = {
   text: '',
   correctChars: 0,
   errorActive: false,
+  tapeCharW: 0,
+  tapeScrollX: 0,
   streak: 0,
   wrongStreak: 0,
   retroBoost: false,
@@ -45,7 +47,9 @@ const state = {
   popups: [], // { text, color, ox, rise, life }
   startTimeMs: 0,
   endTimeMs: 0,
+  durationMs: 120_000,
   serverOffsetMs: 0,
+  lastKeyAt: 0,
   phase: 'idle', // countdown | running | finished
   racers: [], // [{ roll, username, carId, lane, correctChars, wpm, errorActive }]
   smoothProgress: new Map(), // roll -> smoothed visual progress
@@ -63,6 +67,7 @@ sound.setEnabled(state.soundEnabled);
 
 let raceRafId = null;
 let carouselRafId = null;
+let currentRenderer = null;
 let lastFrameTs = 0;
 
 function stopLoops() {
@@ -73,6 +78,10 @@ function stopLoops() {
   if (carouselRafId) {
     cancelAnimationFrame(carouselRafId);
     carouselRafId = null;
+  }
+  if (currentRenderer) {
+    currentRenderer.destroy();
+    currentRenderer = null;
   }
 }
 
@@ -225,10 +234,13 @@ socket.on('heat:tick', (heat) => {
   if (state.screen === 'race') {
     const me = state.racers.find((r) => r.roll === state.roll);
     if (me) {
-      // Gently reconcile server-verified count if server rejected impossible keys
-      if (me.correctChars < state.correctChars - 3 || state.correctChars === 0) {
+      const idleMs = Date.now() - (state.lastKeyAt || 0);
+      // Reconcile server-verified state promptly if server rejected keys or client drifted while idle
+      const countDrifted = me.correctChars < state.correctChars - 1 || state.correctChars === 0;
+      const errDesynced = idleMs > 450 && Boolean(me.errorActive) !== Boolean(state.errorActive);
+      if (countDrifted || errDesynced) {
         state.correctChars = me.correctChars;
-        state.errorActive = me.errorActive;
+        state.errorActive = Boolean(me.errorActive);
         updateTape();
       }
     }
@@ -265,12 +277,15 @@ function enterRaceState(heat, text) {
   state.text = text;
   state.startTimeMs = heat.startTimeMs || Date.now();
   state.endTimeMs = heat.endTimeMs || Date.now() + 120_000;
+  state.durationMs = Math.max(1000, state.endTimeMs - state.startTimeMs);
   state.phase = heat.status || 'countdown';
   state.racers = heat.players || [];
 
   const me = state.racers.find((r) => r.roll === state.roll);
   state.correctChars = me ? me.correctChars : 0;
   state.errorActive = me ? Boolean(me.errorActive) : false;
+  state.tapeCharW = 0;
+  state.tapeScrollX = 0;
   state.streak = 0;
   state.wrongStreak = 0;
   state.retroBoost = false;
@@ -536,6 +551,11 @@ function render() {
         <div class="task-box">
           <div class="result-pos">#${r.position || '-'}</div>
           <div class="result-status ${r.qualified || r.outcome === 'rematch' ? '' : 'eliminated'}">${statusText}</div>
+          ${
+            r.wpm != null
+              ? `<div class="result-stats">${Math.round(Number(r.wpm) || 0)} WPM · ${Number(r.accuracy ?? 100).toFixed(1)}% ACC · ${r.correctChars ?? 0} CH</div>`
+              : ''
+          }
           <p class="subtitle">${r.qualified || r.outcome === 'rematch' ? 'Waiting for next round' : 'Thank you for racing'}</p>
         </div>
       </main>
@@ -568,7 +588,10 @@ function render() {
       <main class="race-screen">
         <div class="timer-wrap">
           <div class="stage-micro" id="stage-micro-el">${escapeHtml(stageLine)}</div>
-          <div class="timer-display" id="timer-el">2:00</div>
+          <div class="timer-row">
+            <div class="timer-display" id="timer-el">${formatClock(state.durationMs)}</div>
+            <div class="timer-wpm" id="wpm-el">0 WPM</div>
+          </div>
           <div class="timer-bar"><div class="timer-bar-fill" id="timer-bar-fill"></div></div>
         </div>
 
@@ -700,27 +723,48 @@ function startCarouselPreview(carId) {
 }
 
 /* ---- Single-Line Right-to-Left Scrolling Tape ---- */
+function measureTapeCharWidth(line) {
+  const probe = document.createElement('span');
+  probe.textContent = '0000000000';
+  probe.style.position = 'absolute';
+  probe.style.visibility = 'hidden';
+  probe.style.pointerEvents = 'none';
+  line.appendChild(probe);
+  const w = probe.getBoundingClientRect().width / 10;
+  probe.remove();
+  return w > 0 ? w : 18;
+}
+
 function updateTape() {
   const line = document.getElementById('tape-line');
+  const box = document.getElementById('tape-box');
   if (!line || !state.text) return;
 
+  if (!state.tapeCharW) {
+    state.tapeCharW = measureTapeCharWidth(line);
+    state.tapeScrollX = state.correctChars * state.tapeCharW;
+  }
+
   const idx = state.correctChars;
-  const start = Math.max(0, idx - 24);
-  const end = Math.min(state.text.length, idx + 70);
-
-  const before = state.text.slice(start, idx);
+  const before = state.text.slice(0, idx);
   const current = state.text[idx] || '';
-  const after = state.text.slice(idx + 1, end);
+  const after = state.text.slice(idx + 1);
 
+  const curChar = current === ' ' ? '·' : current;
   line.innerHTML =
-    `<span class="tape-done" id="tape-before">${escapeHtml(before)}</span>` +
-    `<span class="${state.errorActive ? 'tape-err' : 'tape-cur'}">${escapeHtml(current === ' ' ? '·' : current)}</span>` +
+    `<span class="tape-done">${escapeHtml(before)}</span>` +
+    `<span class="${state.errorActive ? 'tape-err' : 'tape-cur'}">${escapeHtml(curChar)}</span>` +
     `<span class="tape-rest">${escapeHtml(after)}</span>`;
 
-  const beforeEl = document.getElementById('tape-before');
-  const offset = beforeEl ? beforeEl.getBoundingClientRect().width : 0;
-  line.style.transform = `translateX(${-offset}px)`;
+  if (box) {
+    box.classList.toggle('has-error', Boolean(state.errorActive));
+  }
 }
+
+window.addEventListener('resize', () => {
+  state.tapeCharW = 0;
+  if (state.screen === 'race') updateTape();
+});
 
 function updateClock() {
   const nowServer = Date.now() + state.serverOffsetMs;
@@ -734,11 +778,17 @@ function updateClock() {
       cdEl.style.display = 'grid';
       cdEl.textContent = String(num);
     }
-    if (timerEl) timerEl.textContent = '2:00';
+    if (timerEl) timerEl.textContent = formatClock(state.durationMs);
   } else if (state.phase === 'running') {
     if (cdEl) cdEl.style.display = 'none';
     const left = Math.max(0, state.endTimeMs - nowServer);
     if (timerEl) timerEl.textContent = formatClock(left);
+    const wpmEl = document.getElementById('wpm-el');
+    if (wpmEl) {
+      const elapsedMin = Math.max(0.5, (nowServer - state.startTimeMs) / 1000) / 60;
+      const liveWpm = state.correctChars > 0 ? Math.round((state.correctChars / 5) / elapsedMin) : 0;
+      wpmEl.textContent = `${liveWpm} WPM`;
+    }
     const bar = document.getElementById('timer-bar-fill');
     if (bar && state.endTimeMs > state.startTimeMs) {
       const pct = Math.max(0, Math.min(100, (left / (state.endTimeMs - state.startTimeMs)) * 100));
@@ -752,6 +802,7 @@ function startTrackLoop() {
   const canvas = document.getElementById('race-canvas');
   if (!canvas) return;
   const renderer = new TrackRenderer(canvas);
+  currentRenderer = renderer;
   // Scope TrackRenderer sizing cleanly to the framed .track-wrap box
   renderer.resize = function () {
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -777,6 +828,17 @@ function startTrackLoop() {
     const dt = Math.min(0.05, Math.max(0.001, (ts - lastFrameTs) / 1000));
     lastFrameTs = ts;
     updateClock();
+
+    // Smooth 60fps right-to-left scrolling tape synced to frame loop (zero pop / zero thrash)
+    if (state.screen === 'race' && state.tapeCharW > 0) {
+      const line = document.getElementById('tape-line');
+      if (line) {
+        const targetX = state.correctChars * state.tapeCharW;
+        state.tapeScrollX += (targetX - state.tapeScrollX) * Math.min(1, dt * 18);
+        if (Math.abs(targetX - state.tapeScrollX) < 0.25) state.tapeScrollX = targetX;
+        line.style.transform = `translate3d(${-state.tapeScrollX.toFixed(2)}px, 0, 0)`;
+      }
+    }
 
     const racers = (state.racers || []).slice(0, 5);
     const leaderWpm = Math.max(20, ...racers.map((r) => r.wpm || 0));
@@ -871,6 +933,7 @@ window.addEventListener('keydown', (e) => {
 
   if (e.key === 'Backspace') {
     e.preventDefault();
+    state.lastKeyAt = Date.now();
     if (state.errorActive) {
       state.errorActive = false;
       updateTape();
@@ -881,6 +944,7 @@ window.addEventListener('keydown', (e) => {
 
   if (e.key.length === 1) {
     e.preventDefault();
+    state.lastKeyAt = Date.now();
     if (state.errorActive) {
       state.wrongStreak += 1;
       if (state.wrongStreak >= 3) {

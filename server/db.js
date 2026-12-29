@@ -56,7 +56,7 @@ export class ContestDB {
 
     this.pool = new Pool({
       connectionString: process.env.DATABASE_URL,
-      ssl: needsSsl ? { rejectUnauthorized: false } : false,
+      ssl: needsSsl ? { rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== 'false' } : false,
       max: Number(process.env.PG_MAX_CONNECTIONS || 15),
       idleTimeoutMillis: 30_000,
     });

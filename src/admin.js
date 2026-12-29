@@ -42,6 +42,49 @@ async function api(url, opts = {}) {
 let searchQuery = '';
 let adminDisconnected = false;
 let resetArmed = false;
+let actionError = '';
+let dashboardMounted = false;
+
+function showAdminError(err) {
+  actionError = err?.message || String(err || 'Request failed');
+  const el = document.getElementById('admin-error-banner');
+  if (el) {
+    el.textContent = actionError;
+    el.style.display = actionError ? 'block' : 'none';
+  }
+}
+
+async function runAdminAction(fn) {
+  actionError = '';
+  const el = document.getElementById('admin-error-banner');
+  if (el) el.style.display = 'none';
+  try {
+    await fn();
+  } catch (err) {
+    if (err?.message !== 'Unauthorized') showAdminError(err);
+  }
+}
+
+async function apiJson(url, opts = {}) {
+  const res = await api(url, opts);
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  return json;
+}
+
+async function downloadCsv() {
+  const res = await api('/api/admin/export-csv');
+  if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'typerush-results.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 function connectSocket() {
   if (socket) socket.disconnect();
@@ -68,6 +111,7 @@ function connectSocket() {
 }
 
 function renderLogin(err = '') {
+  dashboardMounted = false;
   root.innerHTML = `
     <main class="screen">
       <form class="task-box" id="login-form" autocomplete="off">
@@ -144,162 +188,137 @@ function renderHeatsSection() {
     </div>
   `;
   el.querySelectorAll('[data-rerun]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api(`/api/admin/rerun-heat/${btn.getAttribute('data-rerun')}`, { method: 'POST' });
+    btn.addEventListener('click', () => {
+      runAdminAction(async () => {
+        await apiJson(`/api/admin/rerun-heat/${btn.getAttribute('data-rerun')}`, { method: 'POST' });
+      });
     });
   });
 }
 
-function renderDashboard() {
-  const eligible = data.players.filter(
-    (p) => p.approved && !p.isLate && (p.status === 'lobby' || p.status === 'qualified')
-  ).length;
-  const pending = data.players.filter((p) => !p.approved);
+function renderPlayersSection() {
+  const tbody = document.getElementById('players-tbody');
+  const countEl = document.getElementById('players-heading');
+  if (!tbody || !countEl) return;
+
   const q = searchQuery.trim().toLowerCase();
   const filteredPlayers = q
     ? data.players.filter((p) => p.roll.toLowerCase().includes(q) || p.name.toLowerCase().includes(q))
     : data.players;
 
-  root.innerHTML = `
-    <div class="admin-wrap">
-      ${adminDisconnected ? '<div class="admin-banner">Disconnected from server — standings paused. Reconnecting…</div>' : ''}
-      <header class="admin-header">
-        <div>
-          <h1 class="title">TypeRush Admin</h1>
-          <div class="subtitle">Students: ${data.studentCount} · Ready: ${eligible} · Pending: ${pending.length}</div>
-        </div>
-        <div class="row-btns" style="flex-wrap:wrap">
-          <a class="admin-btn" href="/api/admin/export-csv?token=${encodeURIComponent(token)}" target="_blank">Export CSV</a>
-          ${pending.length ? `<button class="admin-btn" id="approve-all-btn">Approve All (${pending.length})</button>` : ''}
-          <button class="admin-btn ${resetArmed ? 'danger' : ''}" id="reset-contest-btn">${resetArmed ? 'Confirm Reset' : 'Reset Contest'}</button>
-          ${
-            data.pendingRematch
-              ? `<button class="admin-btn primary" id="start-rematch-btn">Start Rematch (${data.pendingRematch.players.length})</button>`
-              : `<button class="admin-btn primary" id="start-round-btn" ${data.activeRound || eligible === 0 ? 'disabled' : ''}>Start Round (${eligible})</button>`
-          }
-        </div>
-      </header>
+  countEl.textContent = `Players (${filteredPlayers.length}/${data.players.length})`;
+  tbody.innerHTML = filteredPlayers.length
+    ? filteredPlayers
+        .map(
+          (p) => `
+          <tr>
+            <td>${esc(p.roll)}</td>
+            <td>${esc(p.name)}</td>
+            <td>${esc(p.username)}</td>
+            <td>${esc(p.status)}${p.connected ? ' •' : ''}</td>
+            <td>${p.hasDevice ? 'Locked' : 'Open'}</td>
+            <td class="row-btns" style="justify-content:flex-start">
+              ${!p.approved ? `<button class="admin-btn primary" data-approve="${esc(p.roll)}">Approve</button>` : ''}
+              <button class="admin-btn" data-reset="${esc(p.roll)}">Reset Device</button>
+              <button class="admin-btn" data-remove="${esc(p.roll)}">Remove</button>
+            </td>
+          </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="6" style="color:var(--dim)">No players yet</td></tr>';
 
-      ${
-        data.tournamentComplete && data.champion
-          ? `<section class="admin-section"><h2>Champion</h2><div><strong>${esc(data.champion.name)}</strong> (${esc(data.champion.roll)}) — ${data.champion.correctChars} chars, ${data.champion.accuracy}%</div></section>`
-          : ''
-      }
+  tbody.querySelectorAll('[data-approve]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      runAdminAction(async () => {
+        await apiJson(`/api/admin/approve/${encodeURIComponent(btn.getAttribute('data-approve'))}`, { method: 'POST' });
+        await loadFullState();
+      });
+    });
+  });
 
-      ${
-        data.pendingRematch
-          ? `<section class="admin-section">
-              <h2>Rematch Required</h2>
-              <div class="subtitle">${esc(data.pendingRematch.reason)} (${data.pendingRematch.slots} slot${data.pendingRematch.slots === 1 ? '' : 's'})</div>
-              <div>${data.pendingRematch.players.map((p) => `${esc(p.name)} (${esc(p.roll)})`).join(', ')}</div>
-            </section>`
-          : ''
-      }
+  tbody.querySelectorAll('[data-reset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      runAdminAction(async () => {
+        await apiJson(`/api/admin/reset-device/${encodeURIComponent(btn.getAttribute('data-reset'))}`, { method: 'POST' });
+        await loadFullState();
+      });
+    });
+  });
 
-      <section class="admin-section">
-        <h2>Upload students.csv (columns: roll,name)</h2>
-        <div class="row-btns" style="justify-content:flex-start">
-          <input type="file" id="csv-file" accept=".csv,text/csv" style="font-size:12px" />
-          <button class="admin-btn primary" id="csv-upload-btn">Upload</button>
-          <span class="subtitle" id="csv-status"></span>
-        </div>
-      </section>
+  tbody.querySelectorAll('[data-remove]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      runAdminAction(async () => {
+        await apiJson(`/api/admin/remove/${encodeURIComponent(btn.getAttribute('data-remove'))}`, { method: 'POST' });
+        await loadFullState();
+      });
+    });
+  });
+}
 
-      <section class="admin-section">
-        <h2>Live Heats ${data.activeRound ? `— Round ${data.activeRound.roundNumber}${data.activeRound.isFinal ? ' (FINAL)' : ''}` : ''}</h2>
-        <div id="heats-container"></div>
-      </section>
+function renderResultsSection() {
+  const tbody = document.getElementById('results-tbody');
+  const countEl = document.getElementById('results-heading');
+  if (!tbody || !countEl) return;
 
-      <section class="admin-section">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-          <h2>Players (${filteredPlayers.length}/${data.players.length})</h2>
-          <input id="player-search" class="admin-search" type="text" placeholder="Filter roll or name" value="${esc(searchQuery)}" />
-        </div>
-        <div style="overflow-x:auto">
-          <table class="admin-table">
-            <thead>
-              <tr><th>Roll</th><th>Name</th><th>User</th><th>Status</th><th>Device</th><th>Actions</th></tr>
-            </thead>
-            <tbody>
-              ${
-                filteredPlayers.length
-                  ? filteredPlayers
-                      .map(
-                        (p) => `
-                        <tr>
-                          <td>${esc(p.roll)}</td>
-                          <td>${esc(p.name)}</td>
-                          <td>${esc(p.username)}</td>
-                          <td>${esc(p.status)}${p.connected ? ' •' : ''}</td>
-                          <td>${p.hasDevice ? 'Locked' : 'Open'}</td>
-                          <td class="row-btns" style="justify-content:flex-start">
-                            ${!p.approved ? `<button class="admin-btn primary" data-approve="${esc(p.roll)}">Approve</button>` : ''}
-                            <button class="admin-btn" data-reset="${esc(p.roll)}">Reset Device</button>
-                            <button class="admin-btn" data-remove="${esc(p.roll)}">Remove</button>
-                          </td>
-                        </tr>`
-                      )
-                      .join('')
-                  : '<tr><td colspan="6" style="color:var(--dim)">No players yet</td></tr>'
-              }
-            </tbody>
-          </table>
-        </div>
-      </section>
+  const results = data.results || [];
+  countEl.textContent = `Saved Results (${results.length})`;
+  tbody.innerHTML = results.length
+    ? results
+        .map(
+          (r) => `
+          <tr>
+            <td>${esc(r.roll)}</td>
+            <td>${esc(r.name)}</td>
+            <td>${r.roundNumber}</td>
+            <td>${r.heatNumber}</td>
+            <td>${r.correctChars}</td>
+            <td>${r.wpm}</td>
+            <td>${r.accuracy}%</td>
+            <td>#${r.position}</td>
+            <td>${r.qualified ? 'Yes' : 'No'}</td>
+          </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="9" style="color:var(--dim)">No results yet</td></tr>';
+}
 
-      <section class="admin-section">
-        <h2>Saved Results (${data.results?.length || 0})</h2>
-        <div style="overflow-x:auto">
-          <table class="admin-table">
-            <thead>
-              <tr><th>Roll</th><th>Name</th><th>R</th><th>H</th><th>Chars</th><th>WPM</th><th>Acc</th><th>Pos</th><th>Qualified</th></tr>
-            </thead>
-            <tbody>
-              ${
-                data.results?.length
-                  ? data.results
-                      .map(
-                        (r) => `
-                        <tr>
-                          <td>${esc(r.roll)}</td>
-                          <td>${esc(r.name)}</td>
-                          <td>${r.roundNumber}</td>
-                          <td>${r.heatNumber}</td>
-                          <td>${r.correctChars}</td>
-                          <td>${r.wpm}</td>
-                          <td>${r.accuracy}%</td>
-                          <td>#${r.position}</td>
-                          <td>${r.qualified ? 'Yes' : 'No'}</td>
-                        </tr>`
-                      )
-                      .join('')
-                  : '<tr><td colspan="9" style="color:var(--dim)">No results yet</td></tr>'
-              }
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </div>
+function renderHeaderActions(eligible, pending) {
+  const stats = document.getElementById('admin-stats');
+  if (stats) stats.textContent = `Students: ${data.studentCount} · Ready: ${eligible} · Pending: ${pending.length}`;
+
+  const actions = document.getElementById('admin-actions');
+  if (!actions) return;
+  actions.innerHTML = `
+    <button class="admin-btn" id="export-csv-btn">Export CSV</button>
+    ${pending.length ? `<button class="admin-btn" id="approve-all-btn">Approve All (${pending.length})</button>` : ''}
+    <button class="admin-btn ${resetArmed ? 'danger' : ''}" id="reset-contest-btn">${resetArmed ? 'Confirm Reset' : 'Reset Contest'}</button>
+    ${
+      data.pendingRematch
+        ? `<button class="admin-btn primary" id="start-rematch-btn">Start Rematch (${data.pendingRematch.players.length})</button>`
+        : `<button class="admin-btn primary" id="start-round-btn" ${data.activeRound || eligible === 0 ? 'disabled' : ''}>Start Round (${eligible})</button>`
+    }
   `;
 
-  renderHeatsSection();
-
-  document.getElementById('start-round-btn')?.addEventListener('click', async () => {
-    await api('/api/admin/start-round', { method: 'POST', body: { isRematch: false } });
-    await loadFullState();
+  document.getElementById('export-csv-btn')?.addEventListener('click', () => runAdminAction(downloadCsv));
+  document.getElementById('start-round-btn')?.addEventListener('click', () => {
+    runAdminAction(async () => {
+      await apiJson('/api/admin/start-round', { method: 'POST', body: { isRematch: false } });
+      await loadFullState();
+    });
   });
-
-  document.getElementById('start-rematch-btn')?.addEventListener('click', async () => {
-    await api('/api/admin/start-round', { method: 'POST', body: { isRematch: true } });
-    await loadFullState();
+  document.getElementById('start-rematch-btn')?.addEventListener('click', () => {
+    runAdminAction(async () => {
+      await apiJson('/api/admin/start-round', { method: 'POST', body: { isRematch: true } });
+      await loadFullState();
+    });
   });
-
-  document.getElementById('approve-all-btn')?.addEventListener('click', async () => {
-    await api('/api/admin/approve-all', { method: 'POST' });
-    await loadFullState();
+  document.getElementById('approve-all-btn')?.addEventListener('click', () => {
+    runAdminAction(async () => {
+      await apiJson('/api/admin/approve-all', { method: 'POST' });
+      await loadFullState();
+    });
   });
-
-  document.getElementById('reset-contest-btn')?.addEventListener('click', async () => {
+  document.getElementById('reset-contest-btn')?.addEventListener('click', () => {
     if (!resetArmed) {
       resetArmed = true;
       renderDashboard();
@@ -312,59 +331,148 @@ function renderDashboard() {
       return;
     }
     resetArmed = false;
-    await api('/api/admin/reset-contest', { method: 'POST' });
-    await loadFullState();
+    runAdminAction(async () => {
+      await apiJson('/api/admin/reset-contest', { method: 'POST' });
+      await loadFullState();
+    });
   });
+}
+
+function renderBanners() {
+  const dcEl = document.getElementById('admin-dc-banner');
+  if (dcEl) dcEl.style.display = adminDisconnected ? 'block' : 'none';
+
+  const errEl = document.getElementById('admin-error-banner');
+  if (errEl) {
+    errEl.textContent = actionError;
+    errEl.style.display = actionError ? 'block' : 'none';
+  }
+
+  const slot = document.getElementById('admin-dynamic-banners');
+  if (!slot) return;
+  slot.innerHTML = `
+    ${
+      data.tournamentComplete && data.champion
+        ? `<section class="admin-section"><h2>Champion</h2><div><strong>${esc(data.champion.name)}</strong> (${esc(data.champion.roll)}) — ${data.champion.correctChars} chars, ${data.champion.accuracy}%</div></section>`
+        : ''
+    }
+    ${
+      data.pendingRematch
+        ? `<section class="admin-section">
+            <h2>Rematch Required</h2>
+            <div class="subtitle">${esc(data.pendingRematch.reason)} (${data.pendingRematch.slots} slot${data.pendingRematch.slots === 1 ? '' : 's'})</div>
+            <div>${data.pendingRematch.players.map((p) => `${esc(p.name)} (${esc(p.roll)})`).join(', ')}</div>
+          </section>`
+        : ''
+    }
+  `;
+
+  const heatsTitle = document.getElementById('heats-heading');
+  if (heatsTitle) {
+    heatsTitle.textContent = `Live Heats ${data.activeRound ? `— Round ${data.activeRound.roundNumber}${data.activeRound.isFinal ? ' (FINAL)' : ''}` : ''}`;
+  }
+}
+
+function mountDashboardShell() {
+  root.innerHTML = `
+    <div class="admin-wrap">
+      <div id="admin-dc-banner" class="admin-banner" style="display:none">Disconnected from server — standings paused. Reconnecting…</div>
+      <div id="admin-error-banner" class="admin-banner" style="display:none"></div>
+      <header class="admin-header">
+        <div>
+          <h1 class="title">TypeRush Admin</h1>
+          <div class="subtitle" id="admin-stats"></div>
+        </div>
+        <div class="row-btns" id="admin-actions" style="flex-wrap:wrap"></div>
+      </header>
+
+      <div id="admin-dynamic-banners" style="display:flex;flex-direction:column;gap:20px"></div>
+
+      <section class="admin-section">
+        <h2>Upload students.csv (columns: roll,name)</h2>
+        <div class="row-btns" style="justify-content:flex-start">
+          <input type="file" id="csv-file" accept=".csv,text/csv" style="font-size:12px" />
+          <button class="admin-btn primary" id="csv-upload-btn">Upload</button>
+          <span class="subtitle" id="csv-status"></span>
+        </div>
+      </section>
+
+      <section class="admin-section">
+        <h2 id="heats-heading">Live Heats</h2>
+        <div id="heats-container"></div>
+      </section>
+
+      <section class="admin-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <h2 id="players-heading">Players</h2>
+          <input id="player-search" class="admin-search" type="text" placeholder="Filter roll or name" value="${esc(searchQuery)}" />
+        </div>
+        <div style="overflow-x:auto">
+          <table class="admin-table">
+            <thead>
+              <tr><th>Roll</th><th>Name</th><th>User</th><th>Status</th><th>Device</th><th>Actions</th></tr>
+            </thead>
+            <tbody id="players-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="admin-section">
+        <h2 id="results-heading">Saved Results</h2>
+        <div style="overflow-x:auto">
+          <table class="admin-table">
+            <thead>
+              <tr><th>Roll</th><th>Name</th><th>R</th><th>H</th><th>Chars</th><th>WPM</th><th>Acc</th><th>Pos</th><th>Qualified</th></tr>
+            </thead>
+            <tbody id="results-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  `;
 
   document.getElementById('player-search')?.addEventListener('input', (e) => {
     searchQuery = e.target.value;
-    renderDashboard();
-    const el = document.getElementById('player-search');
-    if (el) {
-      el.focus();
-      el.setSelectionRange(searchQuery.length, searchQuery.length);
-    }
+    renderPlayersSection();
   });
 
-  document.getElementById('csv-upload-btn')?.addEventListener('click', async () => {
-    const fileInput = document.getElementById('csv-file');
-    const statusEl = document.getElementById('csv-status');
-    const file = fileInput?.files?.[0];
-    if (!file) {
-      if (statusEl) statusEl.textContent = 'Select a CSV file first.';
-      return;
-    }
-    const text = await file.text();
-    const res = await api('/api/admin/students-csv', {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/csv' },
-      body: text,
-    });
-    const json = await res.json();
-    if (statusEl) statusEl.textContent = res.ok ? `Imported ${json.imported} students.` : json.error;
-    await loadFullState();
-  });
-
-  root.querySelectorAll('[data-approve]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api(`/api/admin/approve/${encodeURIComponent(btn.getAttribute('data-approve'))}`, { method: 'POST' });
+  document.getElementById('csv-upload-btn')?.addEventListener('click', () => {
+    runAdminAction(async () => {
+      const fileInput = document.getElementById('csv-file');
+      const statusEl = document.getElementById('csv-status');
+      const file = fileInput?.files?.[0];
+      if (!file) {
+        if (statusEl) statusEl.textContent = 'Select a CSV file first.';
+        return;
+      }
+      const text = await file.text();
+      const json = await apiJson('/api/admin/students-csv', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/csv' },
+        body: text,
+      });
+      if (statusEl) statusEl.textContent = `Imported ${json.imported} students.`;
       await loadFullState();
     });
   });
 
-  root.querySelectorAll('[data-reset]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api(`/api/admin/reset-device/${encodeURIComponent(btn.getAttribute('data-reset'))}`, { method: 'POST' });
-      await loadFullState();
-    });
-  });
+  dashboardMounted = true;
+}
 
-  root.querySelectorAll('[data-remove]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api(`/api/admin/remove/${encodeURIComponent(btn.getAttribute('data-remove'))}`, { method: 'POST' });
-      await loadFullState();
-    });
-  });
+function renderDashboard() {
+  if (!dashboardMounted || !document.getElementById('players-tbody')) {
+    mountDashboardShell();
+  }
+  const eligible = data.players.filter(
+    (p) => p.approved && !p.isLate && (p.status === 'lobby' || p.status === 'qualified')
+  ).length;
+  const pending = data.players.filter((p) => !p.approved);
+
+  renderBanners();
+  renderHeaderActions(eligible, pending);
+  renderHeatsSection();
+  renderPlayersSection();
+  renderResultsSection();
 }
 
 if (token) {

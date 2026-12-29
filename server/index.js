@@ -30,12 +30,29 @@ const COUNTDOWN_MS = Number(process.env.COUNTDOWN_MS || 3_500);
 const MAX_SUSTAINED_WPM = 230;
 const MAX_BURST_CPS = 24;
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const VALID_CAR_IDS = new Set([
+  'williams-fw46',
+  'alpine-a524',
+  'aston-amr24',
+  'mercedes-w15',
+  'mclaren-mp4-4',
+  'ferrari-sf24',
+  'mclaren-mcl38',
+  'redbull-rb20',
+]);
 const loginAttempts = new Map(); // ip -> { count, resetAt }
+
+const allowedOrigins = process.env.CORS_ORIGINS
+  ? process.env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
+  : null;
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: true, credentials: true },
+  cors: {
+    origin: allowedOrigins || (process.env.NODE_ENV === 'production' ? false : true),
+    credentials: true,
+  },
   maxHttpBufferSize: 1e6,
 });
 
@@ -76,8 +93,20 @@ function verifyAdminToken(token) {
   return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
 }
 
+function safePasswordEqual(input, expected) {
+  if (typeof input !== 'string' || typeof expected !== 'string') return false;
+  const h1 = crypto.createHash('sha256').update(input).digest();
+  const h2 = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(h1, h2);
+}
+
 function checkLoginRateLimit(ip) {
   const now = Date.now();
+  if (loginAttempts.size > 100) {
+    for (const [k, v] of loginAttempts) {
+      if (now > v.resetAt) loginAttempts.delete(k);
+    }
+  }
   const entry = loginAttempts.get(ip);
   if (!entry || now > entry.resetAt) {
     loginAttempts.set(ip, { count: 1, resetAt: now + 60_000 });
@@ -89,9 +118,7 @@ function checkLoginRateLimit(ip) {
 
 function requireAdmin(req, res, next) {
   const auth = req.headers.authorization || '';
-  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const queryTok = typeof req.query.token === 'string' ? req.query.token : '';
-  const token = bearer || queryTok;
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   if (!verifyAdminToken(token)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
@@ -188,20 +215,26 @@ function serializeHeat(heat) {
         : heat.status === 'countdown' && heat.startTimeMs
         ? Math.max(0, heat.startTimeMs - now)
         : 0,
-    players: list.map((p) => ({
-      roll: p.roll,
-      username: p.username,
-      name: p.name,
-      carId: p.carId,
-      lane: p.lane,
-      correctChars: p.correctChars,
-      errorActive: p.errorActive,
-      accuracy: Number(p.accuracy.toFixed(1)),
-      wpm: Number(p.wpm.toFixed(1)),
-      position: p.position,
-      qualified: p.qualified,
-      rejectedCount: p.rejectedCount || 0,
-    })),
+    players: list.map((p) => {
+      const liveWpm =
+        heat.status === 'running' && heat.startTimeMs
+          ? (p.correctChars / 5) / (Math.max(0.5, (now - heat.startTimeMs) / 1000) / 60)
+          : p.wpm;
+      return {
+        roll: p.roll,
+        username: p.username,
+        name: p.name,
+        carId: p.carId,
+        lane: p.lane,
+        correctChars: p.correctChars,
+        errorActive: p.errorActive,
+        accuracy: Number(p.accuracy.toFixed(1)),
+        wpm: Number(liveWpm.toFixed(1)),
+        position: p.position,
+        qualified: p.qualified,
+        rejectedCount: p.rejectedCount || 0,
+      };
+    }),
   };
 }
 
@@ -303,9 +336,27 @@ function startHeatClock(heat, text) {
     players: serializeHeat(heat).players,
   });
 
+  const expectedRoundId = heat.roundId;
+  const expectedStartMs = heat.startTimeMs;
   heat.countdownTimer = setTimeout(async () => {
+    if (
+      !runtime.activeRound ||
+      runtime.activeRound.id !== expectedRoundId ||
+      heat.status !== 'countdown' ||
+      heat.startTimeMs !== expectedStartMs
+    ) {
+      return;
+    }
     heat.status = 'running';
     await db.markHeatStatus(heat.id, 'running', new Date(heat.startTimeMs).toISOString(), null);
+    if (
+      !runtime.activeRound ||
+      runtime.activeRound.id !== expectedRoundId ||
+      heat.status !== 'running' ||
+      heat.startTimeMs !== expectedStartMs
+    ) {
+      return;
+    }
     io.to(room).emit('heat:start', {
       heatId: heat.id,
       startTimeMs: heat.startTimeMs,
@@ -315,7 +366,9 @@ function startHeatClock(heat, text) {
     emitAdminState();
 
     heat.timer = setTimeout(() => {
-      finishHeat(heat.id);
+      if (runtime.activeRound?.id === expectedRoundId && heat.startTimeMs === expectedStartMs) {
+        finishHeat(heat.id);
+      }
     }, Math.max(0, heat.endTimeMs - Date.now()));
   }, COUNTDOWN_MS);
 }
@@ -527,7 +580,13 @@ async function launchRound({ isRematch = false } = {}) {
   runtime.champion = null;
 
   const roundNumber = (await db.getRoundCount()) + 1;
-  const text = generateRoundText(520);
+  const stage = getStageInfo({
+    roundNumber,
+    isFinal,
+    isRematch,
+    totalPlayers: contenders.length,
+  });
+  const text = generateRoundText(520, stage.key);
   const roundRec = await db.createRound({
     roundNumber,
     isFinal,
@@ -563,13 +622,6 @@ async function launchRound({ isRematch = false } = {}) {
       }
     }
   }
-
-  const stage = getStageInfo({
-    roundNumber: roundRec.roundNumber,
-    isFinal: roundRec.isFinal,
-    isRematch: roundRec.isRematch,
-    totalPlayers: contenders.length,
-  });
 
   runtime.activeRound = {
     id: roundRec.id,
@@ -697,7 +749,7 @@ app.post('/api/admin/login', (req, res) => {
     return res.status(429).json({ error: 'Too many attempts. Wait a minute and try again.' });
   }
   const { password } = req.body || {};
-  if (password !== ADMIN_PASSWORD) {
+  if (!safePasswordEqual(password, ADMIN_PASSWORD)) {
     return res.status(401).json({ error: 'Invalid password' });
   }
   const token = makeAdminToken();
@@ -830,12 +882,19 @@ app.post('/api/admin/rerun-heat/:heatId', requireAdmin, async (req, res) => {
   }
 });
 
+function csvSafeCell(value) {
+  let str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
 app.get('/api/admin/export-csv', requireAdmin, async (_req, res) => {
   const results = await db.getAllResults();
   const header = 'roll,name,round,heat,correct_chars,wpm,accuracy,position,qualified';
   const lines = results.map((r) => {
-    const safeName = `"${String(r.name).replace(/"/g, '""')}"`;
-    return `${r.roll},${safeName},${r.roundNumber},${r.heatNumber},${r.correctChars},${r.wpm},${r.accuracy},${r.position},${r.qualified}`;
+    return `${csvSafeCell(r.roll)},${csvSafeCell(r.name)},${r.roundNumber},${r.heatNumber},${r.correctChars},${r.wpm},${r.accuracy},${r.position},${r.qualified}`;
   });
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="typerush-results.csv"');
@@ -844,6 +903,17 @@ app.get('/api/admin/export-csv', requireAdmin, async (_req, res) => {
 
 /* ---- Socket.IO Events ---- */
 io.on('connection', (socket) => {
+  const socketRate = { lookup: 0, register: 0, resetAt: Date.now() + 10_000 };
+  const allowSocketAction = (key, max) => {
+    const now = Date.now();
+    if (now > socketRate.resetAt) {
+      socketRate.lookup = 0;
+      socketRate.register = 0;
+      socketRate.resetAt = now + 10_000;
+    }
+    socketRate[key] += 1;
+    return socketRate[key] <= max;
+  };
   socket.on('admin:join', (token, cb) => {
     if (!verifyAdminToken(token)) {
       cb?.({ ok: false });
@@ -877,6 +947,9 @@ io.on('connection', (socket) => {
   });
 
   socket.on('player:lookup', async (rawRoll, cb) => {
+    if (!allowSocketAction('lookup', 20)) {
+      return cb?.({ ok: false, error: 'Too many requests. Wait a moment.' });
+    }
     const roll = String(rawRoll || '').trim().toUpperCase();
     if (!roll) return cb?.({ ok: false, error: 'Enter a valid roll number.' });
     const student = await db.findStudent(roll);
@@ -891,6 +964,9 @@ io.on('connection', (socket) => {
   });
 
   socket.on('player:register', async ({ roll: rawRoll, name: rawName, deviceToken, carId }, cb) => {
+    if (!allowSocketAction('register', 10)) {
+      return cb?.({ ok: false, error: 'Too many requests. Wait a moment.' });
+    }
     try {
       const roll = String(rawRoll || '').trim().toUpperCase();
       if (!roll) return cb?.({ ok: false, error: 'Roll number is required.' });
@@ -918,11 +994,12 @@ io.on('connection', (socket) => {
         ? 'lobby'
         : 'pending_approval';
 
+      const safeCarId = VALID_CAR_IDS.has(carId) ? carId : existing?.carId || 'williams-fw46';
       const player = await db.upsertPlayer({
         roll,
         name: finalName,
         username: existing?.username || finalName.split(' ').pop(),
-        carId: carId || existing?.carId || 'williams-fw46',
+        carId: safeCarId,
         deviceToken,
         status,
         approved,
@@ -998,11 +1075,12 @@ io.on('connection', (socket) => {
 
   socket.on('player:selectCar', async ({ carId }, cb) => {
     const roll = runtime.socketToRoll.get(socket.id);
-    if (!roll || !carId) return cb?.({ ok: false });
-    await db.updatePlayerCar(roll, String(carId));
+    const safeCarId = typeof carId === 'string' && VALID_CAR_IDS.has(carId) ? carId : null;
+    if (!roll || !safeCarId) return cb?.({ ok: false });
+    await db.updatePlayerCar(roll, safeCarId);
     const heat = findPlayerHeat(roll);
     if (heat && heat.players.has(roll)) {
-      heat.players.get(roll).carId = String(carId);
+      heat.players.get(roll).carId = safeCarId;
     }
     await emitAdminState();
     cb?.({ ok: true });

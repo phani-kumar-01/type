@@ -147,13 +147,14 @@ export function evaluateRound(heatEntries, targetOverride = null) {
 
   for (const heat of heatEntries) {
     const sorted = [...heat.results].sort(comparePerformance);
+    const ranks = [];
     const ranked = sorted.map((r, idx) => {
       // Competition ranking (1, 1, 3) for ties inside the heat
       let pos = idx + 1;
       if (idx > 0 && isTie(sorted[idx], sorted[idx - 1])) {
-        pos = sorted[idx - 1]._rank;
+        pos = ranks[idx - 1];
       }
-      r._rank = pos;
+      ranks.push(pos);
       return { ...r, heatId: heat.heatId, heatNumber: heat.heatNumber, position: pos, qualified: false };
     });
 

@@ -53,11 +53,19 @@ export class TrackRenderer {
     this.initSkyline();
     this.initAsphaltTexture();
 
-    window.addEventListener('resize', () => {
+    this._onResize = () => {
       this.cachedW = 0;
       this.cachedH = 0;
       this.bgCacheKey = '';
-    });
+    };
+    window.addEventListener('resize', this._onResize);
+  }
+
+  destroy() {
+    window.removeEventListener('resize', this._onResize);
+    this.bgCache = null;
+    this.asphaltTile = null;
+    this.asphaltPattern = null;
   }
 
   initParticles() {
