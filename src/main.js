@@ -223,8 +223,9 @@ function render() {
     app.innerHTML = `
       <main class="screen">
         <form class="task-box" id="roll-form" autocomplete="off">
-          <h1 class="title">TypeRush</h1>
-          <input class="field" id="roll-input" type="text" placeholder="Enter roll number" value="${escapeHtml(state.roll)}" autocomplete="off" spellcheck="false" autofocus />
+          <div class="brand-mark-min">TYPERUSH</div>
+          <h1 class="title">Enter roll number</h1>
+          <input class="field" id="roll-input" type="text" placeholder="e.g. 23CS001" value="${escapeHtml(state.roll)}" autocomplete="off" spellcheck="false" autofocus />
           <div class="error-msg">${escapeHtml(state.error)}</div>
           <button class="btn" type="submit">Continue</button>
         </form>
@@ -363,8 +364,9 @@ function render() {
     app.innerHTML = `
       <main class="screen">
         <div class="task-box">
+          <div class="brand-mark-min">${escapeHtml(state.username || state.roll)}</div>
           <div class="count-big" id="lobby-count">${state.joinedCount}</div>
-          <p class="subtitle">Waiting for start</p>
+          <p class="subtitle"><span class="pulse-dot"></span>Waiting for start</p>
         </div>
       </main>
     `;
@@ -439,7 +441,10 @@ function render() {
     // Strictly: timer, up to 5 cars on simple track, and 1 line of text
     app.innerHTML = `
       <main class="race-screen">
-        <div class="timer-display" id="timer-el">2:00</div>
+        <div class="timer-wrap">
+          <div class="timer-display" id="timer-el">2:00</div>
+          <div class="timer-bar"><div class="timer-bar-fill" id="timer-bar-fill"></div></div>
+        </div>
 
         <div class="track-wrap">
           <canvas class="race-canvas" id="race-canvas"></canvas>
@@ -606,6 +611,11 @@ function updateClock() {
     if (cdEl) cdEl.style.display = 'none';
     const left = Math.max(0, state.endTimeMs - nowServer);
     if (timerEl) timerEl.textContent = formatClock(left);
+    const bar = document.getElementById('timer-bar-fill');
+    if (bar && state.endTimeMs > state.startTimeMs) {
+      const pct = Math.max(0, Math.min(100, (left / (state.endTimeMs - state.startTimeMs)) * 100));
+      bar.style.width = `${pct}%`;
+    }
   }
 }
 

@@ -104,24 +104,32 @@ function renderHeatsSection() {
   el.innerHTML = `
     <div class="heat-grid">
       ${data.activeRound.heats
-        .map(
-          (h) => `
+        .map((h) => {
+          const maxCh = Math.max(100, ...h.players.map((p) => p.correctChars || 0));
+          return `
           <div class="heat-card">
             <div class="heat-card-head">
-              <strong>Heat ${h.heatNumber} (${h.status})</strong>
-              <button class="admin-btn" data-rerun="${h.id}">Rerun</button>
+              <strong>Heat ${h.heatNumber}</strong>
+              <div class="row-btns" style="gap:8px">
+                <span class="status-pill ${h.status === 'running' ? 'live' : ''}"><span class="dot"></span>${esc(h.status)}</span>
+                <button class="admin-btn" data-rerun="${h.id}">Rerun</button>
+              </div>
             </div>
             ${h.players
-              .map(
-                (p, i) => `
+              .map((p, i) => {
+                const pct = Math.min(100, Math.round(((p.correctChars || 0) / maxCh) * 100));
+                return `
                 <div class="heat-row">
-                  <span>${i + 1}. ${esc(p.username)} <span style="color:var(--dim)">${esc(p.roll)}</span></span>
-                  <span>${p.correctChars} ch · ${p.accuracy}%</span>
-                </div>`
-              )
+                  <div class="heat-row-top">
+                    <span>${i + 1}. ${esc(p.username)} <span style="color:var(--dim)">${esc(p.roll)}</span></span>
+                    <span>${p.correctChars} ch · ${p.accuracy}%</span>
+                  </div>
+                  <div class="heat-bar"><div class="heat-bar-fill" style="width:${pct}%"></div></div>
+                </div>`;
+              })
               .join('')}
-          </div>`
-        )
+          </div>`;
+        })
         .join('')}
     </div>
   `;
