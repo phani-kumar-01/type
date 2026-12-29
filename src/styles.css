@@ -7,11 +7,11 @@
   --text: #f0f5ff;
   --dim: #7c8aa3;
   --muted: #46536b;
-  --accent: #00d4ff;
-  --accent-dark: #007d99;
-  --accent-soft: rgba(0, 212, 255, 0.14);
-  --err: #ff4757;
-  --err-soft: rgba(255, 71, 87, 0.18);
+  --accent: #ff2e4c;
+  --accent-dark: #9c0f24;
+  --accent-soft: rgba(255, 46, 76, 0.14);
+  --err: #ffb020;
+  --err-soft: rgba(255, 176, 32, 0.18);
   --font-px: 'Silkscreen', ui-monospace, monospace;
   --font-type: 'JetBrains Mono', ui-monospace, monospace;
 }
@@ -469,10 +469,10 @@ input:focus-visible {
   z-index: 5;
   font-family: var(--font-px);
   font-size: 9px;
-  color: #fff;
+  color: #05070b;
   background: var(--err);
   padding: 5px 8px;
-  border: 2px solid #991a26;
+  border: 2px solid #9e6500;
 }
 
 /* ---- RESULT ---- */
