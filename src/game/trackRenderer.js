@@ -267,9 +267,10 @@ export class TrackRenderer {
       ctx.fill();
     }
 
-    // 6. Checkered Finish line
-    const finishScreenX = this.computeFinishX(snapshot.playerProgress, w);
-    if (finishScreenX > -120 && finishScreenX < w + 160) {
+    // 6. Clean checkered Finish line at right end of visible track
+    const maxProg = Math.max(0, ...racers.map((r) => r.progress || 0));
+    const finishScreenX = Math.round(w - 86);
+    if (maxProg >= 0.85) {
       const sq = 12;
       const rows = Math.ceil((roadHeight - 12) / sq);
       for (let r = 0; r < rows; r++) {
@@ -296,17 +297,17 @@ export class TrackRenderer {
     }
     ctx.restore();
 
-    // 8. Sharp Formula 1 Cars
-    const carScale = Math.max(0.6, Math.min(1.0, laneH / 52));
-    const playerAnchorX = Math.round(w * (0.24 + Math.min(snapshot.playerProgress, 1) * 0.18));
-    const player = racers.find((r) => r.isPlayer);
+    // 8. Sharp Formula 1 Cars — evenly spread across visible road width (never pinned past finish line!)
+    const carScale = Math.max(0.62, Math.min(1.05, laneH / 52));
+    const startX = 110;
+    const endX = Math.max(startX + 120, w - 135);
+    const spanX = endX - startX;
 
     racers.forEach((racer, idx) => {
       const laneY = roadTop + 6 + idx * laneH + laneH * 0.54;
-      const rx = racer.isPlayer
-        ? playerAnchorX
-        : playerAnchorX + (racer.progress - (player ? player.progress : 0)) * (w * 2.8);
-      const clampedX = Math.max(62, Math.min(w - 58, rx));
+      const prog = Math.max(0, Math.min(1, racer.progress || 0));
+      const rx = Math.round(startX + prog * spanX);
+      const clampedX = Math.max(startX, Math.min(endX, rx));
 
       if (racer.isPlayer) {
         ctx.fillStyle = 'rgba(0,212,255,0.06)';
