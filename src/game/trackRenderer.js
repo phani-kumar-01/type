@@ -677,18 +677,57 @@ export class TrackRenderer {
       }
     }
 
-    // 12. Sharp Formula 1 Cars — evenly spread across visible road width (never pinned past finish line!)
+    // 11b. Clean weathered asphalt cracks & curved tire-scrub marks
+    const crackPeriod = 310;
+    const crackOffset = (scroll * 1.4) % crackPeriod;
+    ctx.strokeStyle = 'rgba(0,0,0,0.42)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let x = -crackPeriod - crackOffset; x < w + crackPeriod; x += crackPeriod) {
+      const cy = roadTop + 26 + (Math.abs(Math.floor((x + scroll * 1.4) / crackPeriod)) % 3) * (roadHeight * 0.28);
+      ctx.moveTo(Math.round(x), Math.round(cy));
+      ctx.lineTo(Math.round(x + 14), Math.round(cy + 6));
+      ctx.lineTo(Math.round(x + 26), Math.round(cy + 3));
+      ctx.lineTo(Math.round(x + 38), Math.round(cy + 12));
+      ctx.moveTo(Math.round(x + 14), Math.round(cy + 6));
+      ctx.lineTo(Math.round(x + 20), Math.round(cy + 16));
+    }
+    ctx.stroke();
+
+    const arcPeriod = 420;
+    const arcOffset = (scroll * 1.4) % arcPeriod;
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = -arcPeriod - arcOffset; x < w + arcPeriod; x += arcPeriod) {
+      ctx.moveTo(Math.round(x), roadTop + 14);
+      ctx.quadraticCurveTo(Math.round(x + 48), roadTop + 30, Math.round(x + 96), roadTop + 16);
+      ctx.moveTo(Math.round(x + 160), roadBottom - 16);
+      ctx.quadraticCurveTo(Math.round(x + 210), roadBottom - 32, Math.round(x + 260), roadBottom - 14);
+    }
+    ctx.stroke();
+
+    // 12. Sharp Formula 1 Cars — personal camera fixed on OUR car when racing, full spread when spectating
     const carScale = Math.max(0.62, Math.min(1.05, laneH / 52));
     const startX = 110;
     const endX = Math.max(startX + 120, w - 135);
     const spanX = endX - startX;
+    const player = racers.find((r) => r.isPlayer);
+    const anchorX = Math.round(w * 0.30);
 
     racers.forEach((racer, idx) => {
       const laneTop = Math.round(roadTop + 8 + idx * laneH);
       const laneY = Math.round(laneTop + laneH * 0.54);
       const prog = Math.max(0, Math.min(1, racer.progress || 0));
-      const rx = Math.round(startX + prog * spanX);
-      const clampedX = Math.max(startX, Math.min(endX, rx));
+      let rx;
+      if (player) {
+        rx = racer.isPlayer
+          ? anchorX
+          : Math.round(anchorX + (prog - (player.progress || 0)) * (w * 1.45));
+      } else {
+        rx = Math.round(startX + prog * spanX);
+      }
+      const clampedX = Math.max(76, Math.min(w - 92, rx));
 
       if (racer.isPlayer) {
         ctx.fillStyle = 'rgba(255,46,76,0.08)';
@@ -1038,11 +1077,7 @@ export class TrackRenderer {
     const ry = 31;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(7, 9, 14, 0.84)';
-    ctx.fillRect(mx, my, mw, mh);
-    ctx.strokeStyle = '#394863';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(mx, my, mw, mh);
+    // Clean transparent oval mini-map — no shaded box or border
 
     // Outer & inner oval track surface (clean stationary stadium oval loop)
     ctx.beginPath();
