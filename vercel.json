@@ -1,0 +1,10 @@
+{
+  "buildCommand": "VITE_STUDENT_ONLY=true npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/((?!admin(?:/|$|\\.html)|assets/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

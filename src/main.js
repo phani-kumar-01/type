@@ -8,7 +8,8 @@ import { TrackRenderer } from './game/trackRenderer.js';
 document.body.classList.add('player-lock');
 
 const app = document.getElementById('app');
-const socket = io();
+const SERVER_URL = (import.meta.env.VITE_SERVER_URL || '').trim().replace(/\/+$/, '');
+const socket = SERVER_URL ? io(SERVER_URL, { withCredentials: true }) : io();
 
 // Persistent device token (enforces 1 device per roll number)
 function getDeviceToken() {

@@ -1,13 +1,17 @@
 import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
 
+const studentOnly = process.env.VITE_STUDENT_ONLY === 'true';
+
 export default defineConfig({
   build: {
     rollupOptions: {
-      input: {
-        main: resolve(__dirname, 'index.html'),
-        admin: resolve(__dirname, 'admin.html'),
-      },
+      input: studentOnly
+        ? { main: resolve(__dirname, 'index.html') }
+        : {
+            main: resolve(__dirname, 'index.html'),
+            admin: resolve(__dirname, 'admin.html'),
+          },
     },
   },
   server: {
