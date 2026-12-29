@@ -360,15 +360,14 @@ export function drawCar(
   }
 ) {
   const wheelFrame = Math.floor(wheelSpin * 1.4) & 3;
-  const isError = errorFlash > 0.25;
-  const sprite = getCarSprite(carId, paintId, wheelFrame, Boolean(nitro), isError);
+  const sprite = getCarSprite(carId, paintId, wheelFrame, Boolean(nitro), false);
 
   // Crisp integer pixel scaling so every single pixel stays razor-sharp
   const pxScale = Math.max(1, Math.round(scale * 1.85));
   const dw = W * pxScale;
   const dh = H * pxScale;
   const dx = Math.round(x - dw * 0.5);
-  const dy = Math.round(y + bob - dh * 0.68);
+  const dy = Math.round(y - dh * 0.68);
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -380,32 +379,37 @@ export function drawCar(
   // Subtle wet-asphalt reflection bar beneath car
   const car = getCarById(carId);
   ctx.fillStyle = nitro ? car.nitroColor : 'rgba(255,255,255,0.08)';
-  ctx.globalAlpha = nitro ? 0.34 : 0.2;
+  ctx.globalAlpha = nitro ? 0.34 : 0.18;
   ctx.fillRect(dx + 12 * pxScale, dy + 30 * pxScale, 60 * pxScale, 2 * pxScale);
   ctx.globalAlpha = 1;
 
-  // Pixel titanium skid-block sparks at speed
-  if (nitro || (showHeadlights && Math.floor(time * 20 + x) % 5 === 0)) {
-    const count = nitro ? 5 : 2;
-    for (let i = 0; i < count; i++) {
-      const sx = dx + (18 - i * 6) * pxScale;
+  // Clean subtle rear spark indicator ONLY on nitro boost (no rapid blinking during normal race)
+  if (nitro) {
+    for (let i = 0; i < 4; i++) {
+      const sx = dx + (16 - i * 6) * pxScale;
       const sy = dy + (25 + (i % 2)) * pxScale;
       ctx.fillStyle = i % 2 === 0 ? '#ffe066' : '#ff9f1c';
-      ctx.fillRect(sx, sy, (nitro ? 5 : 3) * pxScale, pxScale);
+      ctx.fillRect(sx, sy, 4 * pxScale, pxScale);
     }
   }
 
   // Pixel plasma nitro exhaust flame
   if (nitro) {
-    const len = 8 + (Math.floor(time * 30) % 5) * 2;
+    const len = 8 + (Math.floor(time * 18) % 3) * 2;
     ctx.fillStyle = car.nitroColor;
     ctx.fillRect(dx - len * pxScale, dy + 18 * pxScale, (len + 6) * pxScale, 4 * pxScale);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(dx - Math.floor(len * 0.45) * pxScale, dy + 19 * pxScale, Math.floor(len * 0.45 + 5) * pxScale, 2 * pxScale);
   }
 
-  // Blit cached pixel-art F1 sprite with ZERO blur
+  // Blit cached pixel-art F1 sprite with ZERO blur & ZERO blinking
   ctx.drawImage(sprite, dx, dy, dw, dh);
+
+  // Subtle small rear warning pixel when typo needs Backspace (does NOT flash whole car!)
+  if (errorFlash > 0.25) {
+    ctx.fillStyle = '#ff4757';
+    ctx.fillRect(dx + 2 * pxScale, dy + 18 * pxScale, 4 * pxScale, 5 * pxScale);
+  }
 
   ctx.restore();
 }
