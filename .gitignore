@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+.env.local
+students.csv
+references/
+*.log
+.DS_Store
