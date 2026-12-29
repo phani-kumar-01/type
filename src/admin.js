@@ -1,9 +1,14 @@
+import { createRealtimeClient } from '@neon/realtime/client';
 import { io } from 'socket.io-client';
 import './styles.css';
 
 const root = document.getElementById('admin-app');
 let token = sessionStorage.getItem('tr_admin_token') || '';
 let socket = null;
+let rtClient = null;
+let rtSubs = [];
+let rtStopRenewers = [];
+let rtStatus = 'off'; // off | connecting | live | stale | error
 let data = {
   contestStarted: false,
   tournamentComplete: false,
@@ -86,6 +91,129 @@ async function downloadCsv() {
   URL.revokeObjectURL(url);
 }
 
+function stopNeonRealtime() {
+  for (const stop of rtStopRenewers) stop();
+  rtStopRenewers = [];
+  for (const sub of rtSubs) {
+    try {
+      sub.unsubscribe();
+    } catch {}
+  }
+  rtSubs = [];
+  if (rtClient) {
+    try {
+      rtClient.close();
+    } catch {}
+    rtClient = null;
+  }
+  rtStatus = 'off';
+}
+
+function scheduleRenewal(sub, sealed, fetchNext) {
+  let timer = null;
+  let stopped = false;
+  const plan = (exp) => {
+    clearTimeout(timer);
+    if (stopped) return;
+    timer = setTimeout(async () => {
+      try {
+        const next = await fetchNext();
+        if (stopped) return;
+        await sub.renew(next);
+        plan(next.expiresAt);
+      } catch {
+        if (!stopped) timer = setTimeout(() => plan(Date.now() + 1000), 1000);
+      }
+    }, Math.max(0, exp - Date.now() - 10_000));
+  };
+  plan(sealed.expiresAt);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
+async function fetchAdminRealtimeQueries() {
+  return apiJson('/api/admin/realtime/live', { method: 'POST' });
+}
+
+function mapRealtimePlayer(row) {
+  const existing = data.players.find((p) => p.roll === row.roll);
+  return {
+    roll: row.roll,
+    name: row.name,
+    username: row.username,
+    carId: row.car_id,
+    status: row.status,
+    approved: Boolean(row.approved),
+    isLate: Boolean(row.is_late),
+    connected: existing ? existing.connected : false,
+    hasDevice: Boolean(row.has_device),
+  };
+}
+
+function mapRealtimeResult(row) {
+  return {
+    id: row.id,
+    roundId: row.round_id,
+    roundNumber: row.round_number,
+    heatId: row.heat_id,
+    heatNumber: row.heat_number,
+    roll: row.roll,
+    name: row.name,
+    correctChars: Number(row.correct_chars),
+    wpm: Number(row.wpm),
+    accuracy: Number(row.accuracy),
+    position: Number(row.position),
+    qualified: Boolean(row.qualified),
+  };
+}
+
+async function connectNeonRealtime() {
+  stopNeonRealtime();
+  try {
+    const res = await fetchAdminRealtimeQueries();
+    if (!res?.enabled || !res.url || !res.players || !res.results) {
+      rtStatus = 'off';
+      return;
+    }
+    rtStatus = 'connecting';
+    rtClient = createRealtimeClient({ url: res.url });
+
+    const playersSub = rtClient.subscribe(res.players);
+    playersSub.onChange((snap) => {
+      rtStatus = snap.status;
+      if (snap.data) {
+        data.players = snap.data.map(mapRealtimePlayer);
+        if (dashboardMounted) {
+          const eligible = data.players.filter(
+            (p) => p.approved && !p.isLate && (p.status === 'lobby' || p.status === 'qualified')
+          ).length;
+          const pending = data.players.filter((p) => !p.approved);
+          renderHeaderActions(eligible, pending);
+          renderPlayersSection();
+        }
+      }
+    });
+
+    const resultsSub = rtClient.subscribe(res.results);
+    resultsSub.onChange((snap) => {
+      if (snap.data) {
+        data.results = snap.data.map(mapRealtimeResult);
+        if (dashboardMounted) renderResultsSection();
+      }
+    });
+
+    rtSubs.push(playersSub, resultsSub);
+    rtStopRenewers.push(
+      scheduleRenewal(playersSub, res.players, async () => (await fetchAdminRealtimeQueries()).players),
+      scheduleRenewal(resultsSub, res.results, async () => (await fetchAdminRealtimeQueries()).results)
+    );
+  } catch {
+    rtStatus = 'off';
+  }
+}
+
 function connectSocket() {
   if (socket) socket.disconnect();
   socket = io();
@@ -108,7 +236,10 @@ function connectSocket() {
       renderHeatsSection();
     }
   });
+  connectNeonRealtime();
 }
+
+window.addEventListener('beforeunload', stopNeonRealtime);
 
 function renderLogin(err = '') {
   dashboardMounted = false;
@@ -284,7 +415,10 @@ function renderResultsSection() {
 
 function renderHeaderActions(eligible, pending) {
   const stats = document.getElementById('admin-stats');
-  if (stats) stats.textContent = `Students: ${data.studentCount} · Ready: ${eligible} · Pending: ${pending.length}`;
+  if (stats) {
+    const rtBadge = rtStatus === 'live' ? ' · DB Live' : rtStatus === 'connecting' ? ' · DB Connecting' : '';
+    stats.textContent = `Students: ${data.studentCount} · Ready: ${eligible} · Pending: ${pending.length}${rtBadge}`;
+  }
 
   const actions = document.getElementById('admin-actions');
   if (!actions) return;

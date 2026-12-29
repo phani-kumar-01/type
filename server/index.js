@@ -1,4 +1,6 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+dotenv.config({ path: '.env.local' });
+dotenv.config();
 import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
@@ -6,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { Server } from 'socket.io';
 import { ContestDB } from './db.js';
+import { createAdminRealtime } from './realtime.js';
 import {
   assignUsernames,
   evaluateRound,
@@ -60,6 +63,7 @@ app.use(express.json({ limit: '5mb' }));
 app.use(express.text({ type: 'text/csv', limit: '5mb' }));
 
 const db = new ContestDB();
+const adminRealtime = createAdminRealtime();
 
 // Live in-memory contest runtime state
 const runtime = {
@@ -754,6 +758,18 @@ app.post('/api/admin/login', (req, res) => {
   }
   const token = makeAdminToken();
   res.json({ token });
+});
+
+app.post('/api/admin/realtime/live', requireAdmin, async (_req, res) => {
+  if (!adminRealtime) {
+    return res.json({ enabled: false });
+  }
+  try {
+    const sealed = await adminRealtime.sealAdminQueries();
+    res.json({ enabled: true, ...sealed });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.get('/api/admin/state', requireAdmin, async (_req, res) => {
