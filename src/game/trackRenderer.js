@@ -757,6 +757,9 @@ export class TrackRenderer {
     // 13. Crisp square pixel weather particles
     this.drawWeather(ctx, w, h, track, playerSpeed, time);
 
+    // 13b. Mario Kart-style closed circuit mini-map (top-right corner)
+    this.drawCircuitMiniMap(ctx, w, track, racers, snapshot.currentLap || 1, snapshot.lapPhase || 0);
+
     // 14. Crisp pixel nitro speed lines
     if (nitroActive) {
       for (let i = 0; i < 14; i++) {
@@ -983,6 +986,104 @@ export class TrackRenderer {
       ctx.fillRect(ix + 16, roadBottom + 2, 8, 4);
       ctx.globalAlpha = 1;
     }
+  }
+
+  getCircuitPath(trackId) {
+    const shapes = {
+      'neon-expressway': [
+        [0.14, 0.72], [0.42, 0.72], [0.58, 0.56], [0.72, 0.24], [0.88, 0.28],
+        [0.86, 0.62], [0.68, 0.78], [0.48, 0.44], [0.24, 0.26], [0.10, 0.42],
+      ],
+      'redline-canyon': [
+        [0.14, 0.78], [0.72, 0.78], [0.88, 0.58], [0.76, 0.26], [0.58, 0.34],
+        [0.52, 0.58], [0.36, 0.58], [0.32, 0.22], [0.14, 0.28],
+      ],
+      'frostbite-pass': [
+        [0.16, 0.76], [0.54, 0.80], [0.84, 0.62], [0.86, 0.30], [0.64, 0.20],
+        [0.44, 0.38], [0.28, 0.26], [0.12, 0.46],
+      ],
+      'harbor-overdrive': [
+        [0.12, 0.68], [0.34, 0.80], [0.74, 0.76], [0.88, 0.54], [0.82, 0.26],
+        [0.62, 0.22], [0.48, 0.42], [0.32, 0.28], [0.16, 0.36],
+      ],
+      'apex-grand-prix': [
+        [0.12, 0.74], [0.78, 0.74], [0.88, 0.56], [0.80, 0.24], [0.46, 0.24],
+        [0.34, 0.36], [0.16, 0.34], [0.10, 0.54],
+      ],
+    };
+    return shapes[trackId] || shapes['apex-grand-prix'];
+  }
+
+  sampleCircuitPoint(pts, t) {
+    const n = pts.length;
+    const wrapped = ((t % 1) + 1) % 1;
+    const f = wrapped * n;
+    const i0 = Math.floor(f) % n;
+    const i1 = (i0 + 1) % n;
+    const alpha = f - Math.floor(f);
+    return {
+      x: pts[i0][0] + (pts[i1][0] - pts[i0][0]) * alpha,
+      y: pts[i0][1] + (pts[i1][1] - pts[i0][1]) * alpha,
+    };
+  }
+
+  drawCircuitMiniMap(ctx, w, track, racers, currentLap, lapPhase) {
+    const mw = 176;
+    const mh = 112;
+    const mx = w - mw - 18;
+    const my = 48;
+    const pts = this.getCircuitPath(track.id);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(7, 9, 14, 0.8)';
+    ctx.fillRect(mx, my, mw, mh);
+    ctx.strokeStyle = '#394863';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(mx, my, mw, mh);
+
+    ctx.beginPath();
+    pts.forEach(([px, py], i) => {
+      const x = mx + 12 + px * (mw - 24);
+      const y = my + 18 + py * (mh - 30);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.closePath();
+    ctx.strokeStyle = '#2c364a';
+    ctx.lineWidth = 8;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    ctx.strokeStyle = '#6c7c98';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    const s0 = pts[0];
+    const sx = mx + 12 + s0[0] * (mw - 24);
+    const sy = my + 18 + s0[1] * (mh - 30);
+    ctx.fillStyle = '#f5f7fa';
+    ctx.fillRect(Math.round(sx - 3), Math.round(sy - 5), 6, 10);
+    ctx.fillStyle = '#ff2e4c';
+    ctx.fillRect(Math.round(sx - 1), Math.round(sy - 5), 2, 10);
+
+    ctx.font = '700 8px "Silkscreen", monospace';
+    ctx.fillStyle = '#9aa8bf';
+    ctx.textAlign = 'left';
+    ctx.fillText(`MAP · L${Math.min(3, currentLap)}/3`, mx + 8, my + 12);
+
+    racers.forEach((r, idx) => {
+      const t = (lapPhase + (r.progress || 0) * 0.85) % 1;
+      const pt = this.sampleCircuitPoint(pts, t);
+      const dx = Math.round(mx + 12 + pt.x * (mw - 24));
+      const dy = Math.round(my + 18 + pt.y * (mh - 30));
+      const color = r.isPlayer ? '#ff2e4c' : ['#ffd600', '#00d2be', '#ff8000', '#e8eef5'][idx % 4];
+      ctx.fillStyle = '#05070b';
+      ctx.fillRect(dx - 5, dy - 5, 10, 10);
+      ctx.fillStyle = color;
+      ctx.fillRect(dx - 4, dy - 4, 8, 8);
+    });
+
+    ctx.restore();
   }
 
   drawWeather(ctx, w, h, track, speedNorm, time) {

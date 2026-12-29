@@ -854,6 +854,8 @@ function startTrackLoop() {
         compactTrack: false,
         racers: mappedRacers,
         slipstreamTarget: null,
+        currentLap,
+        lapPhase,
       },
       ts / 1000
     );
