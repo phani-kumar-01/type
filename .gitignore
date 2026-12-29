@@ -3,6 +3,7 @@ dist/
 .env
 .env.local
 students.csv
+fake-db.json
 references/
 *.log
 .DS_Store

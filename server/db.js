@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { FAKE_STUDENTS, loadFakeDbFile, saveFakeDbFile } from './fakeDb.js';
 
 const { Pool } = pg;
 
@@ -23,7 +24,27 @@ export class ContestDB {
 
   async init() {
     if (this.useMemory) {
-      console.log('[DB] Running with in-memory store (set DATABASE_URL for PostgreSQL)');
+      const saved = loadFakeDbFile();
+      if (saved) {
+        this.mem.students = new Map((saved.students || []).map((s) => [s.roll, s]));
+        this.mem.players = new Map((saved.players || []).map((p) => [p.roll, p]));
+        this.mem.rounds = new Map((saved.rounds || []).map((r) => [r.id, r]));
+        this.mem.heats = new Map((saved.heats || []).map((h) => [h.id, h]));
+        this.mem.heatPlayers = saved.heatPlayers || [];
+        this.mem.results = saved.results || [];
+        this.mem.nextRoundId = saved.nextRoundId || 1;
+        this.mem.nextHeatId = saved.nextHeatId || 1;
+        this.mem.nextResultId = saved.nextResultId || 1;
+      }
+      if (this.mem.students.size === 0) {
+        for (const s of FAKE_STUDENTS) {
+          this.mem.students.set(s.roll, { ...s });
+        }
+        saveFakeDbFile(this.mem);
+      }
+      console.log(
+        `[DB] Running with persistent fake JSON DB (fake-db.json) — ${this.mem.students.size} sample students loaded`
+      );
       return;
     }
 
@@ -109,6 +130,7 @@ export class ContestDB {
   async upsertStudents(rows) {
     if (this.useMemory) {
       for (const r of rows) this.mem.students.set(r.roll, { roll: r.roll, name: r.name });
+      saveFakeDbFile(this.mem);
       return rows.length;
     }
     const client = await this.pool.connect();
@@ -161,6 +183,7 @@ export class ContestDB {
       const existing = this.mem.players.get(p.roll);
       const saved = { ...(existing || {}), ...p };
       this.mem.players.set(p.roll, saved);
+      saveFakeDbFile(this.mem);
       return saved;
     }
     const { rows } = await this.pool.query(
@@ -194,7 +217,10 @@ export class ContestDB {
   async updatePlayerCar(roll, carId) {
     if (this.useMemory) {
       const p = this.mem.players.get(roll);
-      if (p) p.carId = carId;
+      if (p) {
+        p.carId = carId;
+        saveFakeDbFile(this.mem);
+      }
       return p;
     }
     const { rows } = await this.pool.query(
@@ -207,7 +233,10 @@ export class ContestDB {
   async updatePlayerUsername(roll, username) {
     if (this.useMemory) {
       const p = this.mem.players.get(roll);
-      if (p) p.username = username;
+      if (p) {
+        p.username = username;
+        saveFakeDbFile(this.mem);
+      }
       return p;
     }
     await this.pool.query('UPDATE players SET username = $2 WHERE roll = $1', [roll, username]);
@@ -219,6 +248,7 @@ export class ContestDB {
       if (p) {
         p.status = status;
         if (approved !== null) p.approved = approved;
+        saveFakeDbFile(this.mem);
       }
       return p;
     }
@@ -239,7 +269,10 @@ export class ContestDB {
   async resetDevice(roll) {
     if (this.useMemory) {
       const p = this.mem.players.get(roll);
-      if (p) p.deviceToken = null;
+      if (p) {
+        p.deviceToken = null;
+        saveFakeDbFile(this.mem);
+      }
       return p;
     }
     const { rows } = await this.pool.query(
@@ -253,6 +286,7 @@ export class ContestDB {
     if (this.useMemory) {
       this.mem.players.delete(roll);
       this.mem.heatPlayers = this.mem.heatPlayers.filter((hp) => hp.roll !== roll);
+      saveFakeDbFile(this.mem);
       return;
     }
     await this.pool.query('DELETE FROM players WHERE roll = $1', [roll]);
@@ -274,6 +308,7 @@ export class ContestDB {
         completedAt: null,
       };
       this.mem.rounds.set(id, r);
+      saveFakeDbFile(this.mem);
       return r;
     }
     const { rows } = await this.pool.query(
@@ -290,6 +325,7 @@ export class ContestDB {
       if (r) {
         r.status = 'completed';
         r.completedAt = new Date().toISOString();
+        saveFakeDbFile(this.mem);
       }
       return;
     }
@@ -323,6 +359,7 @@ export class ContestDB {
       playerRolls.forEach((roll, idx) => {
         this.mem.heatPlayers.push({ heatId: id, roll, lane: idx });
       });
+      saveFakeDbFile(this.mem);
       return h;
     }
     const { rows } = await this.pool.query(
@@ -377,6 +414,7 @@ export class ContestDB {
         h.status = status;
         if (startTime) h.startTime = startTime;
         if (endTime) h.endTime = endTime;
+        saveFakeDbFile(this.mem);
       }
       return;
     }
@@ -393,6 +431,7 @@ export class ContestDB {
   async clearHeatResults(heatId) {
     if (this.useMemory) {
       this.mem.results = this.mem.results.filter((r) => r.heatId !== heatId);
+      saveFakeDbFile(this.mem);
       return;
     }
     await this.pool.query('DELETE FROM results WHERE heat_id = $1', [heatId]);
@@ -407,6 +446,7 @@ export class ContestDB {
         if (idx >= 0) this.mem.results[idx] = rec;
         else this.mem.results.push(rec);
       }
+      saveFakeDbFile(this.mem);
       return;
     }
     const client = await this.pool.connect();
