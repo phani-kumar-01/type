@@ -1027,60 +1027,70 @@ export class TrackRenderer {
     };
   }
 
-  drawCircuitMiniMap(ctx, w, track, racers, currentLap, lapPhase) {
-    const mw = 176;
-    const mh = 112;
+  drawCircuitMiniMap(ctx, w, track, racers, currentLap) {
+    const mw = 186;
+    const mh = 116;
     const mx = w - mw - 18;
     const my = 48;
     const pts = this.getCircuitPath(track.id);
 
     ctx.save();
-    ctx.fillStyle = 'rgba(7, 9, 14, 0.8)';
+    ctx.fillStyle = 'rgba(7, 9, 14, 0.82)';
     ctx.fillRect(mx, my, mw, mh);
     ctx.strokeStyle = '#394863';
     ctx.lineWidth = 2;
     ctx.strokeRect(mx, my, mw, mh);
 
+    // Closed top-down circuit path (stationary, zero rotation)
     ctx.beginPath();
     pts.forEach(([px, py], i) => {
-      const x = mx + 12 + px * (mw - 24);
-      const y = my + 18 + py * (mh - 30);
+      const x = mx + 14 + px * (mw - 28);
+      const y = my + 20 + py * (mh - 34);
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
     ctx.closePath();
-    ctx.strokeStyle = '#2c364a';
-    ctx.lineWidth = 8;
+    ctx.strokeStyle = '#252e40';
+    ctx.lineWidth = 9;
     ctx.lineJoin = 'round';
     ctx.stroke();
 
-    ctx.strokeStyle = '#6c7c98';
+    ctx.strokeStyle = '#73829e';
     ctx.lineWidth = 3;
     ctx.stroke();
 
+    // Fixed checkered start/finish line marker
     const s0 = pts[0];
-    const sx = mx + 12 + s0[0] * (mw - 24);
-    const sy = my + 18 + s0[1] * (mh - 30);
+    const sx = mx + 14 + s0[0] * (mw - 28);
+    const sy = my + 20 + s0[1] * (mh - 34);
     ctx.fillStyle = '#f5f7fa';
-    ctx.fillRect(Math.round(sx - 3), Math.round(sy - 5), 6, 10);
+    ctx.fillRect(Math.round(sx - 3), Math.round(sy - 6), 6, 12);
     ctx.fillStyle = '#ff2e4c';
-    ctx.fillRect(Math.round(sx - 1), Math.round(sy - 5), 2, 10);
+    ctx.fillRect(Math.round(sx - 1), Math.round(sy - 6), 2, 12);
 
+    // Header showing pure lap count (no time!)
     ctx.font = '700 8px "Silkscreen", monospace';
-    ctx.fillStyle = '#9aa8bf';
+    ctx.fillStyle = '#f0f5ff';
     ctx.textAlign = 'left';
-    ctx.fillText(`MAP · L${Math.min(3, currentLap)}/3`, mx + 8, my + 12);
+    ctx.fillText(`TRACK · LAP ${Math.min(3, Math.max(1, currentLap))}/3`, mx + 8, my + 12);
 
+    // Plot ALL racers purely by typed lapProgress (0..1 per lap — zero time jumps!)
+    const palette = ['#ffd600', '#00d2be', '#ff8000', '#e8eef5', '#b4c2cf'];
     racers.forEach((r, idx) => {
-      const t = (lapPhase + (r.progress || 0) * 0.85) % 1;
+      const t = ((r.lapProgress || 0) % 1 + 1) % 1;
       const pt = this.sampleCircuitPoint(pts, t);
-      const dx = Math.round(mx + 12 + pt.x * (mw - 24));
-      const dy = Math.round(my + 18 + pt.y * (mh - 30));
-      const color = r.isPlayer ? '#ff2e4c' : ['#ffd600', '#00d2be', '#ff8000', '#e8eef5'][idx % 4];
+      const dx = Math.round(mx + 14 + pt.x * (mw - 28));
+      const dy = Math.round(my + 20 + pt.y * (mh - 34));
+      const color = r.isPlayer ? '#ff2e4c' : palette[idx % palette.length];
       ctx.fillStyle = '#05070b';
       ctx.fillRect(dx - 5, dy - 5, 10, 10);
       ctx.fillStyle = color;
       ctx.fillRect(dx - 4, dy - 4, 8, 8);
+      // Tiny P-rank or initial right above dot
+      ctx.font = '700 7px "Silkscreen", monospace';
+      ctx.fillStyle = r.isPlayer ? '#ff2e4c' : '#e8eef5';
+      ctx.textAlign = 'center';
+      ctx.fillText(String((r.name || '').slice(0, 3)).toUpperCase(), dx, dy - 7);
     });
 
     ctx.restore();

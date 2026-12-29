@@ -781,17 +781,13 @@ function startTrackLoop() {
     const racers = (state.racers || []).slice(0, 5);
     const leaderWpm = Math.max(20, ...racers.map((r) => r.wpm || 0));
 
-    // 3-Lap rotating road progress based on elapsed race time (each 40s = 1 lap)
-    const nowServer = Date.now() + state.serverOffsetMs;
-    const totalDur = Math.max(1000, state.endTimeMs - state.startTimeMs);
-    const elapsedNorm = state.phase === 'running'
-      ? Math.max(0, Math.min(1, (nowServer - state.startTimeMs) / totalDur))
-      : 0;
-    const currentLap = Math.min(3, Math.floor(elapsedNorm * 3) + 1);
-    const lapPhase = (elapsedNorm * 3) % 1;
+    // PURE TYPING-BASED 3-LAP MATH (zero time dependence, zero backward jumps!)
+    const CHARS_PER_LAP = 300;
+    const maxChars = Math.max(1, ...racers.map((r) => r.correctChars || 0), state.correctChars || 0);
+    const leaderLap = Math.min(3, Math.floor(maxChars / CHARS_PER_LAP) + 1);
     const stageEl = document.getElementById('stage-micro-el');
     if (stageEl && state.screen === 'race') {
-      stageEl.textContent = `${state.stageLabel} · Heat ${state.heatNumber} · LAP ${currentLap}/3 · ${getTrackById(state.trackId).name}`;
+      stageEl.textContent = `${state.stageLabel} · Heat ${state.heatNumber} · LAP ${leaderLap}/3 · ${getTrackById(state.trackId).name}`;
     }
 
     // Decay popups & explosion timer smoothly
@@ -809,19 +805,21 @@ function startTrackLoop() {
       worldScroll += dt * 45;
     }
 
-    // Spread racers cleanly across each lap (0..1) relative to current lap pace
-    const maxChars = Math.max(60, ...racers.map((r) => r.correctChars || 0), state.correctChars || 0);
-
     const mappedRacers = racers.map((r, idx) => {
       const isMe = r.roll === state.roll;
-      const targetChars = isMe ? Math.max(state.correctChars, r.correctChars) : r.correctChars;
-      const rel = Math.max(0, Math.min(1, targetChars / (maxChars * 1.05)));
-      const targetNorm = state.phase === 'running' ? Math.max(0.04, Math.min(0.95, rel * 0.72 + lapPhase * 0.24)) : 0.04;
-      const prevNorm = state.smoothProgress.get(r.roll) ?? targetNorm;
-      const smooth = prevNorm + (targetNorm - prevNorm) * Math.min(1, dt * 8);
-      state.smoothProgress.set(r.roll, smooth);
+      const rawChars = isMe ? Math.max(state.correctChars, r.correctChars || 0) : (r.correctChars || 0);
+      // Smooth continuous chars for buttery non-jumping dot movement on mini-map
+      const smoothKey = `ch_${r.roll}`;
+      const prevChars = state.smoothProgress.get(smoothKey) ?? rawChars;
+      const smoothChars = prevChars + (rawChars - prevChars) * Math.min(1, dt * 10);
+      state.smoothProgress.set(smoothKey, smoothChars);
 
-      const speed = state.phase === 'running' ? Math.max(3, (r.wpm || 0) * 0.24) * (isMe && state.retroBoost ? 1.5 : 1) : 1;
+      // Position across full visible track relative to total 3-lap distance (never jumps backwards!)
+      const totalRaceChars = Math.max(CHARS_PER_LAP * 3, maxChars * 1.05);
+      const targetNorm = Math.max(0.02, Math.min(0.96, smoothChars / totalRaceChars));
+      const lapProgress = (smoothChars / CHARS_PER_LAP) % 1;
+
+      const speed = state.phase === 'running' ? Math.max(3, (r.wpm || 0) * 0.24) * (isMe && state.retroBoost ? 1.5 : 1) : 0;
       const spin = (state.wheelSpin.get(r.roll) || 0) + dt * speed;
       state.wheelSpin.set(r.roll, spin);
 
@@ -831,7 +829,8 @@ function startTrackLoop() {
         isPlayer: isMe,
         carId: r.carId || 'williams-fw46',
         paintId: getCarById(r.carId || 'williams-fw46').defaultPaint,
-        progress: smooth,
+        progress: targetNorm,
+        lapProgress,
         wpm: r.wpm || 0,
         wheelSpin: spin,
         nitroActive: isMe ? state.retroBoost : false,
@@ -854,8 +853,7 @@ function startTrackLoop() {
         compactTrack: false,
         racers: mappedRacers,
         slipstreamTarget: null,
-        currentLap,
-        lapPhase,
+        currentLap: leaderLap,
       },
       ts / 1000
     );
