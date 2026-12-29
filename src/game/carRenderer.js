@@ -1,185 +1,346 @@
 import { getCarById, getPaintById } from '../data/cars.js';
 
-function drawRoundedRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
-  ctx.closePath();
+const W = 88;
+const H = 34;
+
+// Per-car authentic pixel-art livery definitions
+const LIVERIES = {
+  'williams-fw46': {
+    body: '#0056e0',
+    light: '#3b8bff',
+    dark: '#002870',
+    sidepod: '#0b1838',
+    stripe: '#00c8ff',
+    wing: '#141923',
+    wingAccent: '#00c8ff',
+    noseTip: '#00c8ff',
+    helmet: '#f5f7fa',
+    helmetStripe: '#00a3e0',
+    tcam: '#ffd600',
+    compound: '#ffffff',
+    classic: false,
+  },
+  'alpine-a524': {
+    body: '#151922',
+    light: '#2d3648',
+    dark: '#0a0d14',
+    sidepod: '#007be5',
+    stripe: '#ff72b6',
+    wing: '#11151d',
+    wingAccent: '#ff72b6',
+    noseTip: '#0090ff',
+    helmet: '#0090ff',
+    helmetStripe: '#ff72b6',
+    tcam: '#ffd600',
+    compound: '#ffd600',
+    classic: false,
+  },
+  'aston-amr24': {
+    body: '#006f62',
+    light: '#0da18f',
+    dark: '#003831',
+    sidepod: '#004f46',
+    stripe: '#cedc00',
+    wing: '#0b211e',
+    wingAccent: '#cedc00',
+    noseTip: '#cedc00',
+    helmet: '#1e6fff',
+    helmetStripe: '#cedc00',
+    tcam: '#ffd600',
+    compound: '#ffd600',
+    classic: false,
+  },
+  'mercedes-w15': {
+    body: '#b4c2cf',
+    light: '#e8f1fa',
+    dark: '#526070',
+    sidepod: '#181e28',
+    stripe: '#00d2be',
+    wing: '#12161f',
+    wingAccent: '#00d2be',
+    noseTip: '#dce6f0',
+    helmet: '#a8ff00',
+    helmetStripe: '#000000',
+    tcam: '#00d2be',
+    compound: '#ff2a3c',
+    classic: false,
+  },
+  'mclaren-mp4-4': {
+    body: '#eef2f7',
+    light: '#ffffff',
+    dark: '#9aa4b2',
+    sidepod: '#e10600',
+    stripe: '#e10600',
+    wing: '#14171f',
+    wingAccent: '#e10600',
+    noseTip: '#e10600',
+    helmet: '#ffd600',
+    helmetStripe: '#009246',
+    tcam: null,
+    compound: '#e8eef5',
+    classic: true,
+  },
+  'ferrari-sf24': {
+    body: '#dc0000',
+    light: '#ff4242',
+    dark: '#750000',
+    sidepod: '#a80000',
+    stripe: '#ffd600',
+    wing: '#14161c',
+    wingAccent: '#ffd600',
+    noseTip: '#dc0000',
+    helmet: '#dc0000',
+    helmetStripe: '#ffffff',
+    tcam: '#10141d',
+    compound: '#ff2a3c',
+    classic: false,
+  },
+  'mclaren-mcl38': {
+    body: '#ff8000',
+    light: '#ffb048',
+    dark: '#a84700',
+    sidepod: '#1b202b',
+    stripe: '#00b2ff',
+    wing: '#141821',
+    wingAccent: '#ff8000',
+    noseTip: '#ff8000',
+    helmet: '#b9ff00',
+    helmetStripe: '#11151d',
+    tcam: '#ffd600',
+    compound: '#ff2a3c',
+    classic: false,
+  },
+  'redbull-rb20': {
+    body: '#1c2a63',
+    light: '#344ca8',
+    dark: '#0b1230',
+    sidepod: '#131d47',
+    stripe: '#ff1e42',
+    wing: '#0d1220',
+    wingAccent: '#ffd600',
+    noseTip: '#ffd600',
+    helmet: '#f5f7fa',
+    helmetStripe: '#ff1e42',
+    tcam: '#10141d',
+    compound: '#ff2a3c',
+    classic: false,
+  },
+};
+
+function px(ctx, x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
 }
 
-function shadeHex(hex, factor) {
-  const clean = hex.replace('#', '');
-  const n = parseInt(clean, 16);
-  const r = Math.max(0, Math.min(255, Math.round(((n >> 16) & 255) * factor)));
-  const g = Math.max(0, Math.min(255, Math.round(((n >> 8) & 255) * factor)));
-  const b = Math.max(0, Math.min(255, Math.round((n & 255) * factor)));
-  return `rgb(${r},${g},${b})`;
+function drawPixelWheel(ctx, cx, cy, outerR, frame, compound, isClassic, rimAccent) {
+  const r = Math.round(outerR);
+  // Circle rasterization on integer pixel grid
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > r + 0.35) continue;
+
+      const x = cx + dx;
+      const y = cy + dy;
+
+      // Tire outer rubber with subtle top-left studio light
+      if (dist > r - 1.35) {
+        const shade = dy < -2 && dx < 2 ? '#2c3442' : dy > 2 ? '#090b10' : '#151a24';
+        px(ctx, x, y, 1, 1, shade);
+      } else if (dist > r - 2.35) {
+        // Pirelli compound ring (with 2-frame spinning gap)
+        const ang = Math.atan2(dy, dx) + frame * 1.1;
+        const gap = Math.abs(Math.sin(ang * 2)) < 0.28;
+        px(ctx, x, y, 1, 1, gap ? '#12161f' : compound);
+      } else if (dist > r - 3.35) {
+        // Inner dark rubber sidewall
+        px(ctx, x, y, 1, 1, '#10141c');
+      } else if (dist <= 1.2) {
+        // Center lock nut
+        px(ctx, x, y, 1, 1, compound);
+      } else {
+        // Classic gold BBS spokes vs modern 18" aero wheel cover
+        const ang = Math.atan2(dy, dx) + frame * 0.9;
+        if (isClassic) {
+          const spoke = Math.abs(Math.sin(ang * 4)) < 0.38;
+          px(ctx, x, y, 1, 1, spoke ? (dy < 0 ? '#f0cf72' : '#9c7b28') : '#1c1810');
+        } else {
+          const fin = Math.abs(Math.sin(ang * 3)) < 0.25;
+          const rimHighlight = dist > r - 4.1 && dy < -1 && dx < 1;
+          if (rimHighlight) {
+            px(ctx, x, y, 1, 1, rimAccent);
+          } else {
+            px(ctx, x, y, 1, 1, fin ? '#525f76' : '#1d2431');
+          }
+        }
+      }
+    }
+  }
 }
 
-/**
- * Realistic Pirelli-style Formula 1 slick tire with color-coded compound ring,
- * satin rubber PBR sidewall, aero wheel cover / BBS spokes, and center lock nut.
- */
-function drawF1Wheel(ctx, cx, cy, r, spin, compoundColor = '#FF2A3C', rimAccent = '#FFFFFF', isClassic = false) {
-  ctx.save();
-  ctx.translate(cx, cy);
+const spriteCache = new Map();
 
-  // Soft contact occlusion
-  const ao = ctx.createRadialGradient(0, 0, r * 0.78, 0, 0, r * 1.24);
-  ao.addColorStop(0, 'rgba(0,0,0,0.85)');
-  ao.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = ao;
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 1.24, 0, Math.PI * 2);
-  ctx.fill();
+function getCarSprite(carId, paintId, wheelFrame, drsOpen, isError) {
+  const key = `${carId}:${paintId}:${wheelFrame}:${drsOpen ? 1 : 0}:${isError ? 1 : 0}`;
+  const cached = spriteCache.get(key);
+  if (cached) return cached;
 
-  // Matte-satin slick rubber tire
-  const tireGrad = ctx.createRadialGradient(-r * 0.22, -r * 0.35, r * 0.25, 0, 0, r);
-  tireGrad.addColorStop(0, '#323A48');
-  tireGrad.addColorStop(0.58, '#141820');
-  tireGrad.addColorStop(1, '#080A0F');
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.fillStyle = tireGrad;
-  ctx.fill();
+  const car = getCarById(carId);
+  const paint = getPaintById(paintId || car.defaultPaint);
+  const liv = LIVERIES[carId] || {
+    body: paint.body,
+    light: paint.accent,
+    dark: paint.dark,
+    sidepod: paint.dark,
+    stripe: car.stripeColor || paint.accent,
+    wing: '#141923',
+    wingAccent: paint.accent,
+    noseTip: paint.accent,
+    helmet: '#ffffff',
+    helmetStripe: paint.body,
+    tcam: '#ffd600',
+    compound: car.tireCompound || '#ff2a3c',
+    classic: false,
+  };
 
-  // Compound stripe ring (Soft Red / Medium Yellow / Hard White)
-  ctx.save();
-  ctx.rotate(spin * 0.8);
-  ctx.strokeStyle = compoundColor;
-  ctx.lineWidth = Math.max(1.5, r * 0.11);
-  ctx.setLineDash([r * 0.9, r * 0.28]);
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 0.82, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.restore();
-
-  const rimR = isClassic ? r * 0.56 : r * 0.64;
-
-  // Modern 18-inch aero wheel cover OR classic multi-spoke gold/silver BBS rim
-  const coverGrad = ctx.createRadialGradient(-rimR * 0.25, -rimR * 0.28, rimR * 0.1, 0, 0, rimR);
-  if (isClassic) {
-    coverGrad.addColorStop(0, '#E8C56E');
-    coverGrad.addColorStop(0.55, '#8F7128');
-    coverGrad.addColorStop(1, '#2B220B');
-  } else {
-    coverGrad.addColorStop(0, '#3A4352');
-    coverGrad.addColorStop(0.5, '#171C26');
-    coverGrad.addColorStop(1, '#0A0D13');
-  }
-  ctx.beginPath();
-  ctx.arc(0, 0, rimR, 0, Math.PI * 2);
-  ctx.fillStyle = coverGrad;
-  ctx.fill();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-  ctx.stroke();
-
-  // Spinning wheel fin/spoke details
-  ctx.save();
-  ctx.rotate(spin);
-  const count = isClassic ? 8 : 6;
-  ctx.strokeStyle = isClassic ? '#F5D98E' : 'rgba(215,228,245,0.5)';
-  ctx.lineWidth = isClassic ? 1.3 : 1.1;
-  for (let i = 0; i < count; i++) {
-    const a = (i * Math.PI * 2) / count;
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * rimR * 0.28, Math.sin(a) * rimR * 0.28);
-    ctx.lineTo(Math.cos(a) * rimR * 0.9, Math.sin(a) * rimR * 0.9);
-    ctx.stroke();
-  }
-
-  // Modern LED wheel rim accent stripe
-  if (!isClassic) {
-    ctx.strokeStyle = rimAccent;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(0, 0, rimR * 0.88, -0.5, 0.5);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(0, 0, rimR * 0.88, Math.PI - 0.5, Math.PI + 0.5);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Center-lock wheel nut
-  const nutGrad = ctx.createRadialGradient(-1, -1, 0.5, 0, 0, r * 0.17);
-  nutGrad.addColorStop(0, '#FFFFFF');
-  nutGrad.addColorStop(0.5, compoundColor);
-  nutGrad.addColorStop(1, '#11151E');
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 0.17, 0, Math.PI * 2);
-  ctx.fillStyle = nutGrad;
-  ctx.fill();
-
-  // Top studio specular highlight arc
-  ctx.beginPath();
-  ctx.arc(0, 0, rimR + 0.8, Math.PI * 1.12, Math.PI * 1.62);
-  ctx.strokeStyle = 'rgba(255,255,255,0.42)';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  ctx.restore();
-}
-
-/**
- * Draw authentic side-profile Formula 1 monocoque + engine cover + shark fin + nose cone.
- */
-function drawF1ChassisPath(ctx, isClassic) {
-  ctx.beginPath();
-  if (isClassic) {
-    // 1988 McLaren MP4/4 ultra-low classic wedge profile
-    ctx.moveTo(-66, 9);
-    ctx.lineTo(-64, -5);
-    ctx.lineTo(-42, -9);
-    ctx.quadraticCurveTo(-24, -18, -10, -19); // low roll hoop
-    ctx.lineTo(10, -8); // cockpit opening
-    ctx.lineTo(42, -1); // long flat low nose
-    ctx.lineTo(68, 5);
-    ctx.lineTo(68, 10);
-    ctx.lineTo(-66, 10);
-  } else {
-    // Modern 2024 ground-effect F1 profile with airbox, shark fin & dropped nose
-    ctx.moveTo(-68, 9);
-    ctx.lineTo(-64, -2);
-    ctx.lineTo(-52, -14); // engine cover / shark fin edge
-    ctx.lineTo(-32, -18);
-    ctx.quadraticCurveTo(-18, -22, -10, -21); // airbox intake top
-    ctx.lineTo(-6, -12); // cockpit rear headrest
-    ctx.lineTo(11, -11); // cockpit front bulkhead
-    ctx.lineTo(28, -6); // monocoque slope
-    ctx.quadraticCurveTo(50, -1, 70, 5); // sleek low nose cone
-    ctx.lineTo(70, 10);
-    ctx.lineTo(-68, 10);
-  }
-  ctx.closePath();
-}
-
-let _carbonPattern = null;
-function getCarbonPattern(ctx) {
-  if (_carbonPattern) return _carbonPattern;
   const c = document.createElement('canvas');
-  c.width = 8;
-  c.height = 8;
-  const t = c.getContext('2d');
-  t.fillStyle = '#121620';
-  t.fillRect(0, 0, 8, 8);
-  t.fillStyle = '#1d2433';
-  t.fillRect(0, 0, 4, 4);
-  t.fillRect(4, 4, 4, 4);
-  t.fillStyle = 'rgba(255,255,255,0.06)';
-  t.fillRect(0, 0, 2, 2);
-  t.fillRect(4, 4, 2, 2);
-  _carbonPattern = ctx.createPattern(c, 'repeat');
-  return _carbonPattern;
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  const body = isError ? '#ff3b5c' : liv.body;
+  const light = isError ? '#ffb0be' : liv.light;
+  const dark = isError ? '#7a0a1e' : liv.dark;
+  const sidepod = isError ? '#a6142e' : liv.sidepod;
+  const stripe = isError ? '#ffffff' : liv.stripe;
+
+  // 1. Carbon floor plank & rear diffuser
+  px(ctx, 14, 24, 52, 2, '#0b0e14');
+  px(ctx, 18, 25, 44, 1, '#1d2433'); // carbon twill highlight
+  px(ctx, 10, 23, 6, 3, '#090c12'); // rear diffuser strakes
+  px(ctx, 19, 25, 36, 1, liv.wingAccent); // floor edge pin-stripe
+
+  // 2. Exposed steel suspension wishbones
+  px(ctx, 56, 20, 10, 1, '#394356');
+  px(ctx, 58, 22, 8, 1, '#262d3c');
+  px(ctx, 22, 21, 8, 1, '#2c3445');
+
+  // 3. Multi-element Rear Wing + Endplate + DRS Flap
+  px(ctx, 5, 6, 10, 17, liv.wing); // endplate body
+  px(ctx, 4, 7, 1, 15, '#090c12'); // outer rim
+  px(ctx, 5, 6, 10, 1, '#3e4a61'); // top bevel highlight
+  px(ctx, 6, 8, 8, 2, liv.wingAccent); // team endplate stripe
+  // DRS upper flap (lifts open cleanly when nitro/DRS active!)
+  if (drsOpen) {
+    px(ctx, 7, 2, 9, 2, '#edf3ff');
+    px(ctx, 6, 4, 2, 2, '#3d485c');
+  } else {
+    px(ctx, 6, 5, 9, 2, '#e2ebfa');
+  }
+
+  // 4. FIA Blinking Rear Rain Light (bright pixel LED)
+  px(ctx, 5, 19, 2, 4, '#ff1e38');
+  px(ctx, 5, 20, 1, 2, '#ffd0d8');
+
+  // 5. Monocoque / Engine Cover / Shark Fin
+  if (liv.classic) {
+    // 1988 McLaren MP4/4 low wedge silhouette
+    px(ctx, 15, 16, 24, 8, body);
+    px(ctx, 15, 14, 18, 3, body);
+    px(ctx, 24, 11, 13, 4, body);
+    px(ctx, 24, 10, 12, 1, light); // glossy top edge
+    // Classic red chevron across sidepod & engine cover
+    px(ctx, 15, 14, 14, 10, '#e10600');
+    px(ctx, 29, 16, 6, 8, '#e10600');
+    px(ctx, 35, 19, 4, 5, '#e10600');
+    // Flat low nose cone
+    px(ctx, 39, 17, 26, 6, body);
+    px(ctx, 41, 16, 14, 1, light);
+    px(ctx, 54, 18, 16, 5, body);
+    px(ctx, 64, 19, 11, 4, liv.noseTip);
+  } else {
+    // Modern 2024 ground-effect F1 silhouette
+    // Rear engine cover & shark fin
+    px(ctx, 15, 12, 18, 12, body);
+    px(ctx, 15, 10, 14, 3, body);
+    px(ctx, 26, 7, 13, 5, body); // airbox tower
+    px(ctx, 27, 6, 11, 1, light); // top clearcoat highlight
+    px(ctx, 29, 9, 4, 2, '#07090e'); // dark airbox intake recess
+
+    // Cockpit tub & mid-chassis
+    px(ctx, 37, 14, 18, 10, body);
+    px(ctx, 39, 13, 12, 1, light);
+
+    // Dropped aero nose cone
+    px(ctx, 54, 16, 14, 7, body);
+    px(ctx, 54, 15, 11, 1, light);
+    px(ctx, 66, 18, 9, 5, body);
+    px(ctx, 72, 19, 6, 4, liv.noseTip);
+    px(ctx, 76, 21, 3, 2, '#141923'); // front tip carbon
+
+    // Sculpted sidepod body + undercut shadow + radiator inlet
+    px(ctx, 24, 17, 25, 7, sidepod);
+    px(ctx, 25, 16, 22, 1, light); // shoulder crease specular
+    px(ctx, 26, 22, 22, 2, dark); // deep ground-effect undercut
+    px(ctx, 47, 17, 3, 5, '#07090f'); // radiator inlet slot
+
+    // Team signature livery pin-stripe
+    px(ctx, 16, 15, 22, 2, stripe);
+    px(ctx, 38, 17, 18, 1, stripe);
+    px(ctx, 56, 19, 14, 1, stripe);
+
+    // Red Bull / Ferrari extra micro-details
+    if (carId === 'redbull-rb20') {
+      px(ctx, 29, 11, 6, 3, '#ffd600'); // yellow airbox accent
+      px(ctx, 20, 14, 8, 2, '#ff1e42'); // bull crimson flash
+    } else if (carId === 'ferrari-sf24') {
+      px(ctx, 16, 12, 10, 1, '#ffffff');
+      px(ctx, 28, 11, 4, 2, '#ffd600'); // yellow shield pixel
+    } else if (carId === 'mercedes-w15') {
+      px(ctx, 26, 11, 10, 1, '#ffffff'); // silver top spine
+      px(ctx, 16, 19, 26, 1, '#00d2be'); // petronas bottom line
+    } else if (carId === 'mclaren-mcl38') {
+      px(ctx, 28, 10, 8, 2, '#1b202b'); // stealth carbon contrast
+      px(ctx, 40, 15, 10, 1, '#00b2ff'); // google blue micro-accent
+    }
+  }
+
+  // 6. Cockpit opening, Driver Helmet, Visor & Titanium Halo
+  px(ctx, 37, 12, 11, 3, '#090c12'); // dark cockpit interior
+  // Helmet
+  px(ctx, 39, 9, 6, 5, liv.helmet);
+  px(ctx, 40, 8, 4, 1, liv.helmet);
+  px(ctx, 40, 9, 4, 1, '#ffffff'); // helmet gloss pixel
+  px(ctx, 39, 12, 5, 1, liv.helmetStripe);
+  px(ctx, 43, 10, 3, 2, '#0c233a'); // dark iridium visor
+  px(ctx, 44, 10, 1, 1, '#7cebff'); // visor glint
+
+  if (!liv.classic) {
+    // Titanium Halo safety hoop
+    px(ctx, 35, 10, 2, 4, '#242c3b');
+    px(ctx, 37, 7, 11, 2, '#242c3b');
+    px(ctx, 38, 7, 9, 1, '#586782'); // top titanium specular
+    px(ctx, 47, 8, 2, 6, '#242c3b');
+    // FIA T-Cam pod on airbox
+    if (liv.tcam) {
+      px(ctx, 30, 4, 5, 2, liv.tcam);
+      px(ctx, 32, 6, 1, 1, '#10141d');
+    }
+  }
+
+  // 7. Multi-Element Front Wing
+  px(ctx, 70, 21, 13, 4, liv.wing);
+  px(ctx, 72, 19, 8, 2, '#2b3446'); // upper aero flap
+  px(ctx, 73, 24, 9, 1, liv.wingAccent); // front wing accent edge
+  px(ctx, 82, 20, 2, 5, liv.wingAccent); // endplate tip
+
+  // 8. Front & Rear Pixel-Art Pirelli Slick Tires
+  drawPixelWheel(ctx, 18, 23, 6.2, wheelFrame, liv.compound, liv.classic, liv.wingAccent);
+  drawPixelWheel(ctx, 68, 23, 5.7, wheelFrame, liv.compound, liv.classic, liv.wingAccent);
+
+  spriteCache.set(key, c);
+  return c;
 }
 
 export function drawCar(
@@ -198,338 +359,53 @@ export function drawCar(
     time = 0,
   }
 ) {
+  const wheelFrame = Math.floor(wheelSpin * 1.4) & 3;
+  const isError = errorFlash > 0.25;
+  const sprite = getCarSprite(carId, paintId, wheelFrame, Boolean(nitro), isError);
+
+  // Crisp integer pixel scaling so every single pixel stays razor-sharp
+  const pxScale = Math.max(1, Math.round(scale * 1.85));
+  const dw = W * pxScale;
+  const dh = H * pxScale;
+  const dx = Math.round(x - dw * 0.5);
+  const dy = Math.round(y + bob - dh * 0.68);
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
+  // Soft pixel ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.48)';
+  ctx.fillRect(dx + 6 * pxScale, dy + 28 * pxScale, 74 * pxScale, 4 * pxScale);
+
+  // Subtle wet-asphalt reflection bar beneath car
   const car = getCarById(carId);
-  const paint = getPaintById(paintId || car.defaultPaint);
-  const isClassic = car.shape === 'f1-classic';
-  const isError = errorFlash > 0.15;
+  ctx.fillStyle = nitro ? car.nitroColor : 'rgba(255,255,255,0.08)';
+  ctx.globalAlpha = nitro ? 0.34 : 0.2;
+  ctx.fillRect(dx + 12 * pxScale, dy + 30 * pxScale, 60 * pxScale, 2 * pxScale);
+  ctx.globalAlpha = 1;
 
-  const baseMid = isError ? '#FF3B5C' : paint.body;
-  const baseDark = isError ? '#7D0B1F' : paint.dark;
-  const baseLight = isError ? '#FFB2C0' : paint.accent;
-  const stripe = isError ? '#FFFFFF' : car.stripeColor || paint.accent;
-
-  ctx.save();
-  ctx.translate(x, y + bob);
-  ctx.scale(scale, scale);
-
-  // 1. Soft ambient occlusion ground shadow + plank shadow + subtle wet-asphalt reflection
-  const reflGrad = ctx.createLinearGradient(0, 14, 0, 32);
-  reflGrad.addColorStop(0, paint.glow);
-  reflGrad.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.save();
-  ctx.globalAlpha = 0.24;
-  ctx.fillStyle = reflGrad;
-  ctx.beginPath();
-  ctx.ellipse(0, 21, 64, 9, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  const softShadow = ctx.createRadialGradient(0, 19, 12, 0, 19, 80);
-  softShadow.addColorStop(0, 'rgba(0,0,0,0.72)');
-  softShadow.addColorStop(0.55, 'rgba(0,0,0,0.28)');
-  softShadow.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = softShadow;
-  ctx.beginPath();
-  ctx.ellipse(2, 19, 80, 11, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Floor plank tight contact shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.78)';
-  ctx.beginPath();
-  ctx.ellipse(0, 14.5, 62, 4.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 2. Underfloor sparks (real F1 titanium skid-block sparks at high speed or nitro!)
-  if (nitro || (showHeadlights && Math.sin(time * 31 + x) > 0.86)) {
-    ctx.save();
-    ctx.strokeStyle = nitro ? '#FFE066' : 'rgba(255,190,65,0.85)';
-    ctx.lineWidth = 1.4;
-    const sparkCount = nitro ? 9 : 3;
-    for (let i = 0; i < sparkCount; i++) {
-      const sx = -20 - Math.random() * 48;
-      const sy = 13 + (Math.random() - 0.5) * 3;
-      const len = 8 + Math.random() * (nitro ? 26 : 12);
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(sx - len, sy - Math.random() * 4);
-      ctx.stroke();
+  // Pixel titanium skid-block sparks at speed
+  if (nitro || (showHeadlights && Math.floor(time * 20 + x) % 5 === 0)) {
+    const count = nitro ? 5 : 2;
+    for (let i = 0; i < count; i++) {
+      const sx = dx + (18 - i * 6) * pxScale;
+      const sy = dy + (25 + (i % 2)) * pxScale;
+      ctx.fillStyle = i % 2 === 0 ? '#ffe066' : '#ff9f1c';
+      ctx.fillRect(sx, sy, (nitro ? 5 : 3) * pxScale, pxScale);
     }
-    ctx.restore();
   }
 
-  // 3. ERS / DRS plasma boost exhaust plume
+  // Pixel plasma nitro exhaust flame
   if (nitro) {
-    const flicker = 0.84 + Math.sin(time * 48) * 0.16;
-    const len = 68 * flicker;
-    const flameGrad = ctx.createLinearGradient(-64, 5, -64 - len, 5);
-    flameGrad.addColorStop(0, '#FFFFFF');
-    flameGrad.addColorStop(0.24, car.nitroColor);
-    flameGrad.addColorStop(0.7, 'rgba(255,110,20,0.62)');
-    flameGrad.addColorStop(1, 'rgba(255,110,20,0)');
-    ctx.fillStyle = flameGrad;
-    ctx.beginPath();
-    ctx.moveTo(-64, 1);
-    ctx.quadraticCurveTo(-64 - len * 0.45, -1, -64 - len, 5);
-    ctx.quadraticCurveTo(-64 - len * 0.45, 11, -64, 9);
-    ctx.closePath();
-    ctx.fill();
+    const len = 8 + (Math.floor(time * 30) % 5) * 2;
+    ctx.fillStyle = car.nitroColor;
+    ctx.fillRect(dx - len * pxScale, dy + 18 * pxScale, (len + 6) * pxScale, 4 * pxScale);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(dx - Math.floor(len * 0.45) * pxScale, dy + 19 * pxScale, Math.floor(len * 0.45 + 5) * pxScale, 2 * pxScale);
   }
 
-  // 4. Subtle forward track beam (clean ambient speed cone)
-  if (showHeadlights) {
-    const beam = ctx.createLinearGradient(68, 4, 185, 4);
-    beam.addColorStop(0, 'rgba(220,242,255,0.22)');
-    beam.addColorStop(1, 'rgba(220,242,255,0)');
-    ctx.fillStyle = beam;
-    ctx.beginPath();
-    ctx.moveTo(68, 2);
-    ctx.lineTo(185, -16);
-    ctx.lineTo(185, 18);
-    ctx.lineTo(68, 10);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // 5. Rear carbon fiber floor & diffuser edge (woven PBR carbon twill)
-  const carbon = getCarbonPattern(ctx);
-  ctx.fillStyle = carbon || '#0D1017';
-  ctx.fillRect(-52, 9, 92, 4.8);
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
-  ctx.fillRect(-52, 9, 92, 1);
-  ctx.fillStyle = stripe;
-  ctx.globalAlpha = 0.72;
-  ctx.fillRect(-46, 12.2, 76, 1.3);
-  ctx.globalAlpha = 1;
-
-  // 6. Exposed carbon suspension wishbones (visible open-wheel detail)
-  ctx.strokeStyle = '#2B3445';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  // Front wishbones
-  ctx.moveTo(32, 3);
-  ctx.lineTo(48, 8);
-  ctx.moveTo(34, 8);
-  ctx.lineTo(48, 11);
-  // Rear wishbones
-  ctx.moveTo(-30, 5);
-  ctx.lineTo(-46, 9);
-  ctx.stroke();
-
-  // 7. Rear Wing Assembly (DRS flap opens slightly during Nitro boost!)
-  const wingX = -70;
-  const wingTopY = isClassic ? -22 : -25;
-  // Carbon endplate
-  const plateGrad = ctx.createLinearGradient(wingX, wingTopY, wingX + 20, 4);
-  plateGrad.addColorStop(0, '#2E384B');
-  plateGrad.addColorStop(0.5, baseDark);
-  plateGrad.addColorStop(1, '#0B0F18');
-  ctx.fillStyle = plateGrad;
-  drawRoundedRect(ctx, wingX - 3, wingTopY, 17, isClassic ? 28 : 30, 2.5);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-  ctx.lineWidth = 0.8;
-  ctx.stroke();
-
-  // Team accent stripe on rear wing endplate
-  ctx.fillStyle = stripe;
-  ctx.fillRect(wingX - 1, wingTopY + 3, 13, 3);
-
-  // DRS upper flap visual open animation when boosting
-  ctx.save();
-  ctx.translate(wingX + 6, wingTopY + 4);
-  ctx.rotate(nitro ? -0.45 : -0.08);
-  ctx.fillStyle = '#EBF2FF';
-  ctx.fillRect(-8, -2, 16, 3.2);
-  ctx.restore();
-
-  // Rear FIA blinking rain light LED (fast glow disc, zero shadowBlur cost)
-  const blinkOn = Math.sin(time * 18) > -0.2;
-  if (blinkOn) {
-    ctx.fillStyle = 'rgba(255,30,56,0.34)';
-    ctx.beginPath();
-    ctx.arc(-67.5, 5, 7, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.fillStyle = blinkOn ? '#FF1E38' : '#550912';
-  ctx.fillRect(-69, 2, 3.5, 6);
-
-  // 8. MAIN F1 MONOCOQUE — PBR Metallic Clearcoat Paint
-  ctx.save();
-  drawF1ChassisPath(ctx, isClassic);
-
-  const metalGrad = ctx.createLinearGradient(0, -24, 0, 12);
-  metalGrad.addColorStop(0, baseLight);
-  metalGrad.addColorStop(0.18, baseMid);
-  metalGrad.addColorStop(0.46, baseMid);
-  metalGrad.addColorStop(0.68, baseDark);
-  metalGrad.addColorStop(0.88, shadeHex(paint.body, 0.34));
-  metalGrad.addColorStop(1, '#090C12');
-  ctx.fillStyle = metalGrad;
-  ctx.fill();
-
-  ctx.clip();
-
-  // Clearcoat overhead studio highlight + animated passing-lamp reflection sweep
-  const sheen = ctx.createLinearGradient(-56, -24, 58, 4);
-  sheen.addColorStop(0, 'rgba(255,255,255,0)');
-  sheen.addColorStop(0.32, 'rgba(255,255,255,0.38)');
-  sheen.addColorStop(0.5, 'rgba(255,255,255,0.06)');
-  sheen.addColorStop(0.76, 'rgba(255,255,255,0.26)');
-  sheen.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = sheen;
-  ctx.fillRect(-72, -26, 146, 22);
-
-  // Dynamic environment specular sweep gliding across clearcoat
-  const sweepX = ((time * 95 + x * 0.4) % 240) - 120;
-  const envSweep = ctx.createLinearGradient(sweepX - 24, -24, sweepX + 24, 12);
-  envSweep.addColorStop(0, 'rgba(255,255,255,0)');
-  envSweep.addColorStop(0.5, 'rgba(255,255,255,0.22)');
-  envSweep.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = envSweep;
-  ctx.fillRect(-72, -26, 146, 38);
-
-  // Sculpted upper shoulder bevel highlight (crisp anodized reflection line)
-  ctx.beginPath();
-  ctx.moveTo(-48, -12);
-  ctx.quadraticCurveTo(-8, -15, 56, 2);
-  ctx.strokeStyle = 'rgba(255,255,255,0.44)';
-  ctx.lineWidth = 1.05;
-  ctx.stroke();
-
-  // Authentic team livery swoosh / pin-stripe
-  ctx.fillStyle = stripe;
-  if (isClassic) {
-    // Classic red/white chevron stripe
-    ctx.beginPath();
-    ctx.moveTo(-66, -12);
-    ctx.lineTo(-4, -18);
-    ctx.lineTo(14, 12);
-    ctx.lineTo(-66, 12);
-    ctx.closePath();
-    ctx.fill();
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(-54, -8);
-    ctx.quadraticCurveTo(-8, -10, 48, 2);
-    ctx.lineTo(48, 5.2);
-    ctx.quadraticCurveTo(-8, -6.5, -54, -4);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // Sculpted sidepod undercut shadow (gives real 2024 ground-effect depth)
-  const podGrad = ctx.createLinearGradient(0, -5, 0, 10);
-  podGrad.addColorStop(0, 'rgba(255,255,255,0.2)');
-  podGrad.addColorStop(0.45, 'rgba(0,0,0,0.45)');
-  podGrad.addColorStop(1, 'rgba(0,0,0,0.82)');
-  ctx.fillStyle = podGrad;
-  ctx.beginPath();
-  ctx.moveTo(-36, -2);
-  ctx.quadraticCurveTo(-6, -4, 14, 1);
-  ctx.lineTo(12, 10);
-  ctx.lineTo(-36, 10);
-  ctx.closePath();
-  ctx.fill();
-
-  // Sidepod radiator inlet dark slot
-  ctx.fillStyle = '#07090F';
-  ctx.fillRect(10, -4, 5, 11);
-
-  // Racing number decal on engine cover / nose
-  ctx.fillStyle = isClassic ? '#11151E' : '#FFFFFF';
-  ctx.globalAlpha = 0.88;
-  ctx.font = '700 8px "Chakra Petch", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(car.carNumber || '1', -30, -8);
-  ctx.globalAlpha = 1;
-
-  ctx.restore();
-
-  // Crisp Fresnel chassis edge
-  drawF1ChassisPath(ctx, isClassic);
-  ctx.strokeStyle = 'rgba(255,255,255,0.32)';
-  ctx.lineWidth = 0.9;
-  ctx.stroke();
-
-  // 9. Driver Helmet + Cockpit + Titanium Halo + T-Cam
-  // Dark cockpit interior tub
-  ctx.fillStyle = '#0B0F17';
-  ctx.beginPath();
-  ctx.ellipse(2, -10.5, 9, 3.2, 0.08, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Driver glossy racing helmet
-  const helmetGrad = ctx.createRadialGradient(-2, -16, 1, 0, -14, 6);
-  helmetGrad.addColorStop(0, '#FFFFFF');
-  helmetGrad.addColorStop(0.45, stripe);
-  helmetGrad.addColorStop(1, '#111622');
-  ctx.fillStyle = helmetGrad;
-  ctx.beginPath();
-  ctx.arc(0, -14.5, 5.2, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Helmet dark iridium visor
-  ctx.fillStyle = '#0E2438';
-  ctx.beginPath();
-  ctx.arc(2.2, -14.5, 3.1, -0.7, 0.8);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(130,225,255,0.75)';
-  ctx.lineWidth = 0.8;
-  ctx.stroke();
-
-  // Modern Titanium Halo safety hoop & overhead FIA T-Cam
-  if (!isClassic) {
-    ctx.strokeStyle = '#1E2532';
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.moveTo(-6, -13);
-    ctx.quadraticCurveTo(2, -21, 14, -10.5);
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx.lineWidth = 0.7;
-    ctx.stroke();
-
-    // T-Cam pod on airbox
-    ctx.fillStyle = car.carNumber === '1' || car.carNumber === '44' ? '#10141D' : '#FFD600';
-    ctx.fillRect(-13, -24.5, 6, 3);
-  }
-
-  // 10. Multi-element Carbon Fiber Front Wing
-  const fwGrad = ctx.createLinearGradient(58, 3, 76, 12);
-  fwGrad.addColorStop(0, '#364155');
-  fwGrad.addColorStop(0.5, '#151A25');
-  fwGrad.addColorStop(1, baseDark);
-  ctx.fillStyle = fwGrad;
-  ctx.beginPath();
-  ctx.moveTo(58, 10);
-  ctx.lineTo(66, 4.5);
-  ctx.lineTo(76, 7);
-  ctx.lineTo(76, 12);
-  ctx.lineTo(58, 12.5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = stripe;
-  ctx.fillRect(62, 10.2, 12, 1.5);
-
-  // 11. Front & Rear Open-Wheel Pirelli Slick Tires
-  drawF1Wheel(ctx, -46, 10.5, 13.6, wheelSpin, car.tireCompound || '#FF2A3C', stripe, isClassic);
-  drawF1Wheel(ctx, 48, 11.4, 12.4, wheelSpin, car.tireCompound || '#FF2A3C', stripe, isClassic);
-
-  // 12. Clean error sparks on typo stall
-  if (errorFlash > 0) {
-    ctx.save();
-    ctx.globalAlpha = errorFlash;
-    ctx.fillStyle = '#FF5271';
-    for (let i = 0; i < 6; i++) {
-      const ang = Math.PI + (Math.random() - 0.5) * 1.4;
-      const dist = 16 + Math.random() * 28;
-      ctx.beginPath();
-      ctx.arc(-48 + Math.cos(ang) * dist, 10 + Math.sin(ang) * dist, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
+  // Blit cached pixel-art F1 sprite with ZERO blur
+  ctx.drawImage(sprite, dx, dy, dw, dh);
 
   ctx.restore();
 }
