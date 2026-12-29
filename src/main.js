@@ -1,6 +1,6 @@
 import { io } from 'socket.io-client';
 import './styles.css';
-import { CARS, getCarById } from './data/cars.js';
+import { CARS, getCarById, getTrackById } from './data/cars.js';
 import { sound } from './game/audio.js';
 import { drawCar } from './game/carRenderer.js';
 import { TrackRenderer } from './game/trackRenderer.js';
@@ -33,6 +33,8 @@ const state = {
   heatId: null,
   roundNumber: 0,
   heatNumber: 0,
+  stageLabel: 'Round 1',
+  trackId: 'neon-expressway',
   text: '',
   correctChars: 0,
   errorActive: false,
@@ -138,6 +140,8 @@ socket.on('heat:countdown', (data) => {
       id: data.heatId,
       roundNumber: data.roundNumber,
       heatNumber: data.heatNumber,
+      stageLabel: data.stageLabel || `Round ${data.roundNumber}`,
+      trackId: data.trackId || 'neon-expressway',
       startTimeMs: data.startTimeMs,
       endTimeMs: data.endTimeMs,
       status: 'countdown',
@@ -202,6 +206,8 @@ function enterRaceState(heat, text) {
   state.heatId = heat.id;
   state.roundNumber = heat.roundNumber;
   state.heatNumber = heat.heatNumber;
+  state.stageLabel = heat.stageLabel || `Round ${heat.roundNumber}`;
+  state.trackId = heat.trackId || 'neon-expressway';
   state.text = text;
   state.startTimeMs = heat.startTimeMs || Date.now();
   state.endTimeMs = heat.endTimeMs || Date.now() + 120_000;
@@ -439,10 +445,13 @@ function render() {
   }
 
   if (state.screen === 'race') {
-    // Strictly: timer, up to 5 cars on simple track, and 1 line of text
+    const trackInfo = getTrackById(state.trackId);
+    const stageLine = `${state.stageLabel} · Heat ${state.heatNumber} · ${trackInfo.name}`;
+    // Strictly: stage micro-label + timer, up to 5 cars on track, and 1 line of text
     app.innerHTML = `
       <main class="race-screen">
         <div class="timer-wrap">
+          <div class="stage-micro">${escapeHtml(stageLine)}</div>
           <div class="timer-display" id="timer-el">2:00</div>
           <div class="timer-bar"><div class="timer-bar-fill" id="timer-bar-fill"></div></div>
         </div>
@@ -692,7 +701,7 @@ function startTrackLoop() {
 
     renderer.render(
       {
-        trackId: 'neon-expressway',
+        trackId: state.trackId || 'neon-expressway',
         worldScroll,
         playerSpeedNorm: Math.min(1.4, leaderWpm / 85),
         playerProgress: me ? me.progress : mappedRacers[0]?.progress || 0,

@@ -119,16 +119,36 @@ function createHeatRuntime(heatRecord, round, playerObjs) {
   };
 }
 
+function getStageInfo({ roundNumber, isFinal, isRematch, totalPlayers }) {
+  if (isRematch) {
+    return { key: 'rematch', label: 'Rematch', trackId: 'frostbite-pass' };
+  }
+  if (isFinal || totalPlayers <= 5) {
+    return { key: 'final', label: 'Final', trackId: 'apex-grand-prix' };
+  }
+  if (totalPlayers <= 10) {
+    return { key: 'semi', label: 'Semi-Final', trackId: 'redline-canyon' };
+  }
+  if (roundNumber >= 2) {
+    return { key: 'sub', label: 'Sub-Final', trackId: 'harbor-overdrive' };
+  }
+  return { key: 'heat', label: `Round ${roundNumber}`, trackId: 'neon-expressway' };
+}
+
 function serializeHeat(heat) {
   const now = Date.now();
   const list = [...heat.players.values()].sort(
     (a, b) => b.correctChars - a.correctChars || b.accuracy - a.accuracy || a.lane - b.lane
   );
+  const stage = runtime.activeRound?.stage || { key: 'heat', label: `Round ${heat.roundNumber}`, trackId: 'neon-expressway' };
   return {
     id: heat.id,
     roundId: heat.roundId,
     roundNumber: heat.roundNumber,
     heatNumber: heat.heatNumber,
+    stageLabel: stage.label,
+    stageKey: stage.key,
+    trackId: stage.trackId,
     status: heat.status,
     startTimeMs: heat.startTimeMs,
     endTimeMs: heat.endTimeMs,
@@ -233,11 +253,15 @@ function startHeatClock(heat, text) {
   heat.startTimeMs = now + COUNTDOWN_MS;
   heat.endTimeMs = heat.startTimeMs + RACE_DURATION_MS;
 
+  const stage = runtime.activeRound?.stage || { key: 'heat', label: `Round ${heat.roundNumber}`, trackId: 'neon-expressway' };
   const room = `heat:${heat.id}`;
   io.to(room).emit('heat:countdown', {
     heatId: heat.id,
     roundNumber: heat.roundNumber,
     heatNumber: heat.heatNumber,
+    stageLabel: stage.label,
+    stageKey: stage.key,
+    trackId: stage.trackId,
     isFinal: runtime.activeRound?.isFinal || false,
     isRematch: runtime.activeRound?.isRematch || false,
     text,
@@ -509,6 +533,13 @@ async function launchRound({ isRematch = false } = {}) {
     }
   }
 
+  const stage = getStageInfo({
+    roundNumber: roundRec.roundNumber,
+    isFinal: roundRec.isFinal,
+    isRematch: roundRec.isRematch,
+    totalPlayers: contenders.length,
+  });
+
   runtime.activeRound = {
     id: roundRec.id,
     roundNumber: roundRec.roundNumber,
@@ -516,6 +547,7 @@ async function launchRound({ isRematch = false } = {}) {
     isRematch: roundRec.isRematch,
     targetQualifiers: roundRec.targetQualifiers,
     text: roundRec.text,
+    stage,
     heats: heatsMap,
   };
 
@@ -598,6 +630,7 @@ async function recoverOnBoot() {
     heatsMap.set(hr.id, hr);
   }
 
+  const totalRecovered = [...heatsMap.values()].reduce((s, h) => s + h.players.size, 0);
   runtime.activeRound = {
     id: active.id,
     roundNumber: active.roundNumber,
@@ -605,6 +638,12 @@ async function recoverOnBoot() {
     isRematch: active.isRematch,
     targetQualifiers: active.targetQualifiers,
     text: active.text,
+    stage: getStageInfo({
+      roundNumber: active.roundNumber,
+      isFinal: active.isFinal,
+      isRematch: active.isRematch,
+      totalPlayers: totalRecovered,
+    }),
     heats: heatsMap,
   };
   console.log(`[Boot] Recovered active Round ${active.roundNumber} (${heatsMap.size} heats). Interrupted heats can be rerun from /admin.`);

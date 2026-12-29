@@ -109,7 +109,7 @@ function renderHeatsSection() {
           return `
           <div class="heat-card">
             <div class="heat-card-head">
-              <strong>Heat ${h.heatNumber}</strong>
+              <strong>${esc(h.stageLabel || 'Heat')} · H${h.heatNumber}</strong>
               <div class="row-btns" style="gap:8px">
                 <span class="status-pill ${h.status === 'running' ? 'live' : ''}"><span class="dot"></span>${esc(h.status)}</span>
                 <button class="admin-btn" data-rerun="${h.id}">Rerun</button>
