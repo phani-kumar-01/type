@@ -366,11 +366,6 @@ export class TrackRenderer {
     ctx.fillRect(0, roadBottom - 30, w, h - roadBottom + 30);
   }
 
-  computeFinishX(progress, w) {
-    const anchor = w * (0.24 + Math.min(progress, 1) * 0.18);
-    return anchor + (1 - progress) * (w * 3.8);
-  }
-
   drawWeather(ctx, w, h, track, speedNorm, time) {
     ctx.save();
     for (const p of this.particles) {

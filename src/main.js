@@ -477,6 +477,8 @@ function render() {
         socket.emit('spectator:watchHeat', hid, (res) => {
           if (!res?.ok) return;
           state.watchingHeatId = hid;
+          state.smoothProgress.clear();
+          state.wheelSpin.clear();
           state.racers = res.heat.players || [];
           state.trackId = res.heat.trackId || 'neon-expressway';
           state.stageLabel = res.heat.stageLabel || 'Round 1';
