@@ -1028,65 +1028,71 @@ export class TrackRenderer {
   }
 
   drawCircuitMiniMap(ctx, w, track, racers, currentLap) {
-    const mw = 186;
-    const mh = 116;
+    const mw = 192;
+    const mh = 112;
     const mx = w - mw - 18;
     const my = 48;
-    const pts = this.getCircuitPath(track.id);
+    const cx = mx + mw / 2;
+    const cy = my + mh / 2 + 7;
+    const rx = 68;
+    const ry = 31;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(7, 9, 14, 0.82)';
+    ctx.fillStyle = 'rgba(7, 9, 14, 0.84)';
     ctx.fillRect(mx, my, mw, mh);
     ctx.strokeStyle = '#394863';
     ctx.lineWidth = 2;
     ctx.strokeRect(mx, my, mw, mh);
 
-    // Closed top-down circuit path (stationary, zero rotation)
+    // Outer & inner oval track surface (clean stationary stadium oval loop)
     ctx.beginPath();
-    pts.forEach(([px, py], i) => {
-      const x = mx + 14 + px * (mw - 28);
-      const y = my + 20 + py * (mh - 34);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.closePath();
-    ctx.strokeStyle = '#252e40';
-    ctx.lineWidth = 9;
-    ctx.lineJoin = 'round';
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = '#242d3e';
+    ctx.lineWidth = 12;
     ctx.stroke();
 
-    ctx.strokeStyle = '#73829e';
-    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = '#7585a3';
+    ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Fixed checkered start/finish line marker
-    const s0 = pts[0];
-    const sx = mx + 14 + s0[0] * (mw - 28);
-    const sy = my + 20 + s0[1] * (mh - 34);
+    // Dashed center racing line
+    ctx.save();
+    ctx.setLineDash([5, 6]);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(240,245,255,0.28)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+
+    // Fixed checkered start/finish line at bottom center of oval (angle = PI/2)
+    const sx = cx;
+    const sy = cy + ry;
     ctx.fillStyle = '#f5f7fa';
-    ctx.fillRect(Math.round(sx - 3), Math.round(sy - 6), 6, 12);
+    ctx.fillRect(Math.round(sx - 3), Math.round(sy - 7), 6, 14);
     ctx.fillStyle = '#ff2e4c';
-    ctx.fillRect(Math.round(sx - 1), Math.round(sy - 6), 2, 12);
+    ctx.fillRect(Math.round(sx - 1), Math.round(sy - 7), 2, 14);
 
     // Header showing pure lap count (no time!)
     ctx.font = '700 8px "Silkscreen", monospace';
     ctx.fillStyle = '#f0f5ff';
     ctx.textAlign = 'left';
-    ctx.fillText(`TRACK · LAP ${Math.min(3, Math.max(1, currentLap))}/3`, mx + 8, my + 12);
+    ctx.fillText(`OVAL · LAP ${Math.min(3, Math.max(1, currentLap))}/3`, mx + 8, my + 12);
 
-    // Plot ALL racers purely by typed lapProgress (0..1 per lap — zero time jumps!)
+    // Plot ALL racers smoothly clockwise around the oval strictly by typed lapProgress (0..1)
     const palette = ['#ffd600', '#00d2be', '#ff8000', '#e8eef5', '#b4c2cf'];
     racers.forEach((r, idx) => {
       const t = ((r.lapProgress || 0) % 1 + 1) % 1;
-      const pt = this.sampleCircuitPoint(pts, t);
-      const dx = Math.round(mx + 14 + pt.x * (mw - 28));
-      const dy = Math.round(my + 20 + pt.y * (mh - 34));
+      const angle = Math.PI / 2 - t * Math.PI * 2; // start at bottom center, move smoothly around oval
+      const dx = Math.round(cx + Math.cos(angle) * rx);
+      const dy = Math.round(cy + Math.sin(angle) * ry);
       const color = r.isPlayer ? '#ff2e4c' : palette[idx % palette.length];
       ctx.fillStyle = '#05070b';
       ctx.fillRect(dx - 5, dy - 5, 10, 10);
       ctx.fillStyle = color;
       ctx.fillRect(dx - 4, dy - 4, 8, 8);
-      // Tiny P-rank or initial right above dot
       ctx.font = '700 7px "Silkscreen", monospace';
       ctx.fillStyle = r.isPlayer ? '#ff2e4c' : '#e8eef5';
       ctx.textAlign = 'center';
