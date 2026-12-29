@@ -178,9 +178,9 @@ export class TrackRenderer {
     const playerSpeed = snapshot.playerSpeedNorm || 0;
     const nitroActive = snapshot.playerNitroActive;
 
-    const horizonY = Math.round(h * (snapshot.compactTrack ? 0.2 : 0.3));
+    const horizonY = Math.round(h * (snapshot.compactTrack ? 0.2 : 0.26));
     const roadTop = horizonY + 8;
-    const roadBottom = Math.round(h * (snapshot.compactTrack ? 0.56 : 0.92));
+    const roadBottom = Math.round(snapshot.compactTrack ? h * 0.56 : h - 102);
     const roadHeight = roadBottom - roadTop;
 
     // 1. Instant blit of cached blurred sky & skyline

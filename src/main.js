@@ -460,15 +460,15 @@ function render() {
       .join('');
     app.innerHTML = `
       <main class="race-screen">
+        <div class="track-wrap">
+          <canvas class="race-canvas" id="race-canvas"></canvas>
+        </div>
         <div class="timer-wrap">
           <div class="stage-micro">${escapeHtml(state.stageLabel)} · SPECTATING</div>
           <div class="timer-display" id="timer-el">LIVE</div>
           ${heatBtns ? `<div class="spec-switcher">${heatBtns}</div>` : ''}
         </div>
-        <div class="track-wrap">
-          <canvas class="race-canvas" id="race-canvas"></canvas>
-        </div>
-        <div class="subtitle" style="text-align:center">Contest in progress</div>
+        <div class="spectator-bar">CONTEST IN PROGRESS</div>
       </main>
     `;
     app.querySelectorAll('[data-watch]').forEach((btn) => {
@@ -805,7 +805,7 @@ function startTrackLoop() {
 
     const me = mappedRacers.find((r) => r.isPlayer);
 
-    renderer.render(
+      renderer.render(
       {
         trackId: state.trackId || 'neon-expressway',
         worldScroll,
