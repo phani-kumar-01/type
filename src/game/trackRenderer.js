@@ -216,7 +216,7 @@ export class TrackRenderer {
     ctx.fillStyle = wetSheen;
     ctx.fillRect(0, roadTop, w, roadHeight);
 
-    // 4. Crisp FIA rumble curbs
+    // 4. Crisp FIA rumble curbs + drainage grates along apron
     const curbSeg = 52;
     const curbOffset = (scroll * 1.4) % (curbSeg * 2);
     for (let x = -curbSeg * 2 - curbOffset; x < w + curbSeg * 2; x += curbSeg) {
@@ -224,12 +224,44 @@ export class TrackRenderer {
       ctx.fillStyle = isA ? track.curbA : track.curbB;
       ctx.fillRect(x, roadTop, curbSeg, 6);
       ctx.fillRect(x, roadBottom - 6, curbSeg, 6);
+      // Small crisp pixel apron stripe
+      if (isA) {
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.fillRect(x + 12, roadTop - 6, 18, 3);
+      }
     }
 
-    // 5. Lanes & dashes
+    // 4b. Rich asphalt markings: rubberized racing grooves & directional chevrons
     const racers = snapshot.racers || [];
     const laneCount = Math.max(4, racers.length);
     const laneH = (roadHeight - 12) / laneCount;
+
+    for (let i = 0; i < laneCount; i++) {
+      const ly = roadTop + 6 + i * laneH;
+      ctx.fillStyle = 'rgba(0,0,0,0.14)';
+      ctx.fillRect(0, ly + laneH * 0.25, w, laneH * 0.5);
+    }
+
+    // Painted directional chevrons along the asphalt
+    const chevPeriod = 260;
+    const chevOffset = (scroll * 1.4) % chevPeriod;
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let x = -chevPeriod - chevOffset; x < w + chevPeriod; x += chevPeriod) {
+      for (let i = 0; i < laneCount; i++) {
+        const cy = roadTop + 6 + i * laneH + laneH * 0.5;
+        ctx.moveTo(x - 10, cy - 10);
+        ctx.lineTo(x + 4, cy);
+        ctx.lineTo(x - 10, cy + 10);
+      }
+    }
+    ctx.stroke();
+
+    // 4c. Animated/rotating trackside props (wind turbines, rotating beacons, cones, flags)
+    this.drawTrackProps(ctx, w, roadTop, roadBottom, scroll, track, time);
+
+    // 5. Lanes & dashes
 
     ctx.strokeStyle = track.laneColor;
     ctx.lineWidth = 1.6;
@@ -364,6 +396,100 @@ export class TrackRenderer {
     botVig.addColorStop(1, 'rgba(7,10,16,0.97)');
     ctx.fillStyle = botVig;
     ctx.fillRect(0, roadBottom - 30, w, h - roadBottom + 30);
+  }
+
+  drawTrackProps(ctx, w, roadTop, roadBottom, scroll, track, time) {
+    // A. Rotating trackside hazard beacons & waving marshal flags along top barrier
+    const propPeriod = 220;
+    const propOffset = (scroll * 1.4) % propPeriod;
+    for (let x = -propPeriod - propOffset; x < w + propPeriod; x += propPeriod) {
+      const idx = Math.abs(Math.floor((x + scroll * 1.4) / propPeriod)) % 4;
+      if (idx === 0) {
+        // Spinning traffic cone / chicane bollard on top shoulder
+        ctx.save();
+        ctx.translate(x + 12, roadTop - 10);
+        ctx.rotate(Math.sin(time * 5 + x * 0.01) * 0.14);
+        ctx.fillStyle = '#ff6b1a';
+        ctx.fillRect(-5, -10, 10, 10);
+        ctx.fillStyle = '#f5f7fa';
+        ctx.fillRect(-4, -7, 8, 3);
+        ctx.fillStyle = '#181c24';
+        ctx.fillRect(-7, 0, 14, 3);
+        ctx.restore();
+      } else if (idx === 1) {
+        // Rotating amber/cyan trackside safety beacon
+        const bx = x + 16;
+        const by = roadTop - 18;
+        ctx.fillStyle = '#262f40';
+        ctx.fillRect(bx - 2, by, 4, 18);
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(time * 6.5);
+        ctx.fillStyle = track.accent;
+        ctx.fillRect(-6, -2, 12, 4);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-2, -6, 4, 12);
+        ctx.restore();
+      } else if (idx === 2) {
+        // Rotating tire barrier stack
+        const tx = x + 22;
+        const ty = roadTop - 11;
+        ctx.save();
+        ctx.translate(tx, ty);
+        ctx.rotate(time * 3.8);
+        ctx.fillStyle = '#141820';
+        ctx.fillRect(-9, -9, 18, 18);
+        ctx.fillStyle = '#2f384a';
+        ctx.fillRect(-5, -5, 10, 10);
+        ctx.fillStyle = track.curbA;
+        ctx.fillRect(-2, -9, 4, 5);
+        ctx.fillRect(-2, 4, 4, 5);
+        ctx.restore();
+      } else {
+        // Waving checkered marshal flag
+        const fx = x + 10;
+        const fy = roadTop - 28;
+        ctx.fillStyle = '#cfd8e8';
+        ctx.fillRect(fx, fy, 2, 28);
+        const wave = Math.round(Math.sin(time * 10 + x) * 2);
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 4; c++) {
+            ctx.fillStyle = (r + c) % 2 === 0 ? '#f3f6fa' : '#0c0f16';
+            ctx.fillRect(fx + 2 + c * 4, fy + r * 4 + (c > 1 ? wave : 0), 4, 4);
+          }
+        }
+      }
+    }
+
+    // B. Distant spinning wind turbines / radar fans along the skyline ridge
+    const turbPeriod = 460;
+    const turbOffset = (scroll * 0.5) % turbPeriod;
+    for (let x = -turbPeriod - turbOffset; x < w + turbPeriod; x += turbPeriod) {
+      const tx = x + 80;
+      const baseY = roadTop - 2;
+      const hubY = roadTop - 74;
+      ctx.fillStyle = 'rgba(200,218,240,0.28)';
+      ctx.fillRect(tx - 2, hubY, 4, baseY - hubY);
+      ctx.save();
+      ctx.translate(tx, hubY);
+      ctx.rotate(time * 2.2 + (x % 3));
+      ctx.fillStyle = 'rgba(225,238,255,0.45)';
+      for (let b = 0; b < 3; b++) {
+        ctx.rotate((Math.PI * 2) / 3);
+        ctx.fillRect(-2, -26, 4, 24);
+      }
+      ctx.fillStyle = track.accent;
+      ctx.fillRect(-3, -3, 6, 6);
+      ctx.restore();
+    }
+
+    // C. Subtle bottom-edge hazard stripes / painted marker blocks
+    const botPeriod = 180;
+    const botOffset = (scroll * 1.4) % botPeriod;
+    for (let x = -botPeriod - botOffset; x < w + botPeriod; x += botPeriod) {
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(x, roadBottom + 2, 24, 3);
+    }
   }
 
   drawWeather(ctx, w, h, track, speedNorm, time) {
