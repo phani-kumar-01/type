@@ -45,9 +45,16 @@ const state = {
   racers: [], // [{ roll, username, carId, lane, correctChars, wpm, errorActive }]
   smoothProgress: new Map(), // roll -> smoothed visual progress
   wheelSpin: new Map(), // roll -> spin angle
+  soundEnabled: localStorage.getItem('tr_muted') !== '1',
+  disconnected: false,
+  blurred: false,
+  availableHeats: [],
+  watchingHeatId: null,
   // Result
   result: null,
 };
+
+sound.setEnabled(state.soundEnabled);
 
 let raceRafId = null;
 let carouselRafId = null;
@@ -80,6 +87,8 @@ function formatClock(ms) {
 
 /* ---- Socket Events ---- */
 socket.on('connect', () => {
+  state.disconnected = false;
+  updateRaceBadges();
   if (state.roll) {
     socket.emit('player:reconnect', { roll: state.roll, deviceToken: state.deviceToken }, (res) => {
       if (!res?.ok) return;
@@ -88,6 +97,7 @@ socket.on('connect', () => {
       const carIdx = CARS.findIndex((c) => c.id === res.player.carId);
       if (carIdx >= 0) state.carIndex = carIdx;
       state.serverOffsetMs = (res.serverTimeMs || Date.now()) - Date.now();
+      state.availableHeats = res.availableHeats || [];
 
       if (res.activeHeat && res.text && res.player.status === 'racing') {
         enterRaceState(res.activeHeat, res.text);
@@ -98,14 +108,19 @@ socket.on('connect', () => {
         state.screen = 'spectator';
         if (res.activeHeat) {
           state.racers = res.activeHeat.players;
+          state.trackId = res.activeHeat.trackId || 'neon-expressway';
+          state.stageLabel = res.activeHeat.stageLabel || 'Round 1';
           state.startTimeMs = res.activeHeat.startTimeMs || Date.now();
           state.endTimeMs = res.activeHeat.endTimeMs || Date.now();
           state.phase = res.activeHeat.status;
+          state.watchingHeatId = res.activeHeat.id;
         }
         render();
       } else if (res.player.status === 'eliminated') {
         state.screen = 'result';
-        state.result = state.result || { position: '-', qualified: false, outcome: 'eliminated' };
+        state.result = res.lastResult
+          ? { ...res.lastResult, outcome: 'eliminated' }
+          : state.result || { position: '-', qualified: false, outcome: 'eliminated' };
         render();
       } else if (res.player.status === 'lobby' || res.player.status === 'qualified') {
         state.screen = 'lobby';
@@ -113,6 +128,40 @@ socket.on('connect', () => {
       }
     });
   }
+});
+
+socket.on('disconnect', () => {
+  state.disconnected = true;
+  updateRaceBadges();
+});
+
+function updateRaceBadges() {
+  const tape = document.getElementById('tape-box');
+  if (tape) {
+    tape.classList.toggle('is-blurred', state.blurred || state.disconnected);
+  }
+  const flag = document.getElementById('focus-cue');
+  if (flag) {
+    if (state.disconnected) {
+      flag.textContent = 'RECONNECTING…';
+      flag.style.display = 'inline-flex';
+    } else if (state.blurred) {
+      flag.textContent = 'CLICK TO FOCUS';
+      flag.style.display = 'inline-flex';
+    } else {
+      flag.style.display = 'none';
+    }
+  }
+}
+
+window.addEventListener('blur', () => {
+  state.blurred = true;
+  updateRaceBadges();
+});
+
+window.addEventListener('focus', () => {
+  state.blurred = false;
+  updateRaceBadges();
 });
 
 socket.on('lobby:count', ({ joinedCount }) => {
@@ -218,8 +267,30 @@ function enterRaceState(heat, text) {
   state.correctChars = me ? me.correctChars : 0;
   state.errorActive = me ? Boolean(me.errorActive) : false;
 
+  // Reset visual car smoothing on fresh start / rerun so cars snap to start line
+  state.smoothProgress.clear();
+  state.wheelSpin.clear();
+
   state.screen = 'race';
   render();
+}
+
+function attachMuteButton() {
+  const existing = document.getElementById('corner-mute');
+  if (existing) existing.remove();
+  const btn = document.createElement('button');
+  btn.id = 'corner-mute';
+  btn.className = 'corner-mute';
+  btn.type = 'button';
+  btn.title = 'Toggle sound';
+  btn.textContent = state.soundEnabled ? 'SFX ON' : 'MUTE';
+  btn.addEventListener('click', () => {
+    state.soundEnabled = !state.soundEnabled;
+    localStorage.setItem('tr_muted', state.soundEnabled ? '0' : '1');
+    sound.setEnabled(state.soundEnabled);
+    btn.textContent = state.soundEnabled ? 'SFX ON' : 'MUTE';
+  });
+  document.body.appendChild(btn);
 }
 
 /* ---- Render Views ---- */
@@ -381,15 +452,48 @@ function render() {
   }
 
   if (state.screen === 'spectator') {
+    const heatBtns = state.availableHeats
+      .map(
+        (h) =>
+          `<button class="spec-heat-btn ${state.watchingHeatId === h.id ? 'active' : ''}" data-watch="${h.id}">H${h.heatNumber}</button>`
+      )
+      .join('');
     app.innerHTML = `
       <main class="race-screen">
-        <div class="timer-display" id="timer-el">WATCHING</div>
+        <div class="timer-wrap">
+          <div class="stage-micro">${escapeHtml(state.stageLabel)} · SPECTATING</div>
+          <div class="timer-display" id="timer-el">LIVE</div>
+          ${heatBtns ? `<div class="spec-switcher">${heatBtns}</div>` : ''}
+        </div>
         <div class="track-wrap">
           <canvas class="race-canvas" id="race-canvas"></canvas>
         </div>
         <div class="subtitle" style="text-align:center">Contest in progress</div>
       </main>
     `;
+    app.querySelectorAll('[data-watch]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const hid = Number(btn.getAttribute('data-watch'));
+        socket.emit('spectator:watchHeat', hid, (res) => {
+          if (!res?.ok) return;
+          state.watchingHeatId = hid;
+          state.racers = res.heat.players || [];
+          state.trackId = res.heat.trackId || 'neon-expressway';
+          state.stageLabel = res.heat.stageLabel || 'Round 1';
+          state.phase = res.heat.status;
+          render();
+        });
+      });
+    });
+    if (!state.availableHeats.length) {
+      socket.emit('spectator:listHeats', (res) => {
+        if (res?.heats?.length) {
+          state.availableHeats = res.heats;
+          state.watchingHeatId = state.watchingHeatId || res.heats[0].id;
+          render();
+        }
+      });
+    }
     startTrackLoop();
     return;
   }
@@ -464,6 +568,7 @@ function render() {
         <div class="tape-box" id="tape-box">
           <div class="tape-anchor"></div>
           <div class="tape-line" id="tape-line"></div>
+          <span class="focus-cue" id="focus-cue" style="display:none">CLICK TO FOCUS</span>
           <input
             id="block-input"
             class="hidden-input"
@@ -491,6 +596,7 @@ function render() {
 
     updateTape();
     updateClock();
+    updateRaceBadges();
     startTrackLoop();
     blockInput?.focus();
   }
@@ -758,4 +864,5 @@ window.addEventListener('paste', (e) => {
   if (state.screen === 'race') e.preventDefault();
 });
 
+attachMuteButton();
 render();

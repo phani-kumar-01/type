@@ -20,11 +20,17 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 
 const PORT = Number(process.env.PORT || 3000);
+if (process.env.NODE_ENV === 'production' && !process.env.ADMIN_PASSWORD) {
+  console.error('[FATAL] ADMIN_PASSWORD must be set in production.');
+  process.exit(1);
+}
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
 const RACE_DURATION_MS = Number(process.env.RACE_DURATION_MS || 120_000); // 2 minutes
 const COUNTDOWN_MS = Number(process.env.COUNTDOWN_MS || 3_500);
 const MAX_SUSTAINED_WPM = 230;
 const MAX_BURST_CPS = 24;
+const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const loginAttempts = new Map(); // ip -> { count, resetAt }
 
 const app = express();
 const server = http.createServer(app);
@@ -37,7 +43,6 @@ app.use(express.json({ limit: '5mb' }));
 app.use(express.text({ type: 'text/csv', limit: '5mb' }));
 
 const db = new ContestDB();
-const adminTokens = new Set();
 
 // Live in-memory contest runtime state
 const runtime = {
@@ -52,9 +57,34 @@ const runtime = {
 };
 
 function makeAdminToken() {
-  const tok = crypto.randomBytes(24).toString('hex');
-  adminTokens.add(tok);
-  return tok;
+  const exp = Date.now() + TOKEN_TTL_MS;
+  const payload = String(exp);
+  const sig = crypto.createHmac('sha256', ADMIN_PASSWORD).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminToken(token) {
+  if (!token || typeof token !== 'string') return false;
+  const dot = token.indexOf('.');
+  if (dot <= 0) return false;
+  const payload = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const exp = Number(payload);
+  if (!Number.isFinite(exp) || Date.now() > exp) return false;
+  const expected = crypto.createHmac('sha256', ADMIN_PASSWORD).update(payload).digest('hex');
+  if (sig.length !== expected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+}
+
+function checkLoginRateLimit(ip) {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= 10;
 }
 
 function requireAdmin(req, res, next) {
@@ -62,7 +92,7 @@ function requireAdmin(req, res, next) {
   const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   const queryTok = typeof req.query.token === 'string' ? req.query.token : '';
   const token = bearer || queryTok;
-  if (!token || !adminTokens.has(token)) {
+  if (!verifyAdminToken(token)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   next();
@@ -170,6 +200,7 @@ function serializeHeat(heat) {
       wpm: Number(p.wpm.toFixed(1)),
       position: p.position,
       qualified: p.qualified,
+      rejectedCount: p.rejectedCount || 0,
     })),
   };
 }
@@ -347,10 +378,10 @@ async function finalizeActiveRound() {
   const round = runtime.activeRound;
   if (!round) return;
 
+  const allDbResults = await db.getResultsForRound(round.id);
   const heatEntries = [];
   for (const heat of round.heats.values()) {
-    const dbResults = await db.getResultsForRound(round.id);
-    const mine = dbResults.filter((r) => r.heatId === heat.id);
+    const mine = allDbResults.filter((r) => r.heatId === heat.id);
     if (mine.length) {
       heatEntries.push({
         heatId: heat.id,
@@ -580,11 +611,17 @@ async function rerunHeat(heatId) {
     hp.errorActive = false;
     hp.recentKeys = [];
     hp.lastCharAt = 0;
+    hp.rejectedCount = 0;
     hp.accuracy = 100;
     hp.wpm = 0;
     hp.position = hp.lane + 1;
     hp.qualified = false;
     await db.updatePlayerStatus(hp.roll, 'racing');
+    const sockId = runtime.rollToSocket.get(hp.roll);
+    if (sockId) {
+      const s = io.sockets.sockets.get(sockId);
+      if (s) s.join(`heat:${heat.id}`);
+    }
   }
 
   startHeatClock(heat, runtime.activeRound.text);
@@ -655,6 +692,10 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.post('/api/admin/login', (req, res) => {
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  if (!checkLoginRateLimit(ip)) {
+    return res.status(429).json({ error: 'Too many attempts. Wait a minute and try again.' });
+  }
   const { password } = req.body || {};
   if (password !== ADMIN_PASSWORD) {
     return res.status(401).json({ error: 'Invalid password' });
@@ -731,6 +772,38 @@ app.post('/api/admin/remove/:roll', requireAdmin, async (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/admin/approve-all', requireAdmin, async (_req, res) => {
+  const updated = await db.approveAllPending();
+  for (const p of updated) {
+    const sockId = runtime.rollToSocket.get(p.roll);
+    if (sockId) {
+      io.to(sockId).emit('player:approved', { status: p.status });
+    }
+  }
+  await emitLobbyCount();
+  await emitAdminState();
+  res.json({ ok: true, approved: updated.length });
+});
+
+app.post('/api/admin/reset-contest', requireAdmin, async (_req, res) => {
+  if (runtime.activeRound) {
+    for (const h of runtime.activeRound.heats.values()) {
+      clearTimeout(h.timer);
+      clearTimeout(h.countdownTimer);
+    }
+  }
+  runtime.activeRound = null;
+  runtime.pendingRematch = null;
+  runtime.contestStarted = false;
+  runtime.tournamentComplete = false;
+  runtime.champion = null;
+  await db.resetContestKeepStudents();
+  io.emit('player:removed');
+  await emitLobbyCount();
+  await emitAdminState();
+  res.json({ ok: true });
+});
+
 app.post('/api/admin/reset-device/:roll', requireAdmin, async (req, res) => {
   const roll = String(req.params.roll || '').toUpperCase();
   await db.resetDevice(roll);
@@ -772,13 +845,35 @@ app.get('/api/admin/export-csv', requireAdmin, async (_req, res) => {
 /* ---- Socket.IO Events ---- */
 io.on('connection', (socket) => {
   socket.on('admin:join', (token, cb) => {
-    if (!token || !adminTokens.has(token)) {
+    if (!verifyAdminToken(token)) {
       cb?.({ ok: false });
       return;
     }
     socket.join('admin');
     cb?.({ ok: true });
     emitAdminState();
+  });
+
+  socket.on('spectator:listHeats', (cb) => {
+    if (!runtime.activeRound) return cb?.({ heats: [] });
+    const list = [...runtime.activeRound.heats.values()].map((h) => ({
+      id: h.id,
+      heatNumber: h.heatNumber,
+      stageLabel: runtime.activeRound.stage?.label || `Round ${h.roundNumber}`,
+      status: h.status,
+    }));
+    cb?.({ heats: list });
+  });
+
+  socket.on('spectator:watchHeat', (heatId, cb) => {
+    if (!runtime.activeRound) return cb?.({ ok: false });
+    const heat = runtime.activeRound.heats.get(Number(heatId));
+    if (!heat) return cb?.({ ok: false });
+    for (const r of socket.rooms) {
+      if (r.startsWith('heat:')) socket.leave(r);
+    }
+    socket.join(`heat:${heat.id}`);
+    cb?.({ ok: true, heat: serializeHeat(heat) });
   });
 
   socket.on('player:lookup', async (rawRoll, cb) => {
@@ -878,6 +973,16 @@ io.on('connection', (socket) => {
     const heat = findPlayerHeat(roll);
     if (heat) socket.join(`heat:${heat.id}`);
 
+    const lastResult = await db.getLatestResultForRoll(roll);
+    const availableHeats = runtime.activeRound
+      ? [...runtime.activeRound.heats.values()].map((h) => ({
+          id: h.id,
+          heatNumber: h.heatNumber,
+          stageLabel: runtime.activeRound.stage?.label || `Round ${h.roundNumber}`,
+          status: h.status,
+        }))
+      : [];
+
     await emitAdminState();
     cb?.({
       ok: true,
@@ -885,6 +990,8 @@ io.on('connection', (socket) => {
       contestStarted: runtime.contestStarted,
       activeHeat: heat ? serializeHeat(heat) : null,
       text: heat && runtime.activeRound ? runtime.activeRound.text : null,
+      lastResult,
+      availableHeats,
       serverTimeMs: Date.now(),
     });
   });

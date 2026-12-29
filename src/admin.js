@@ -39,11 +39,21 @@ async function api(url, opts = {}) {
   return res;
 }
 
+let searchQuery = '';
+let adminDisconnected = false;
+let resetArmed = false;
+
 function connectSocket() {
   if (socket) socket.disconnect();
   socket = io();
   socket.on('connect', () => {
+    adminDisconnected = false;
     socket.emit('admin:join', token);
+    renderDashboard();
+  });
+  socket.on('disconnect', () => {
+    adminDisconnected = true;
+    renderDashboard();
   });
   socket.on('admin:state', (state) => {
     data = { ...data, ...state };
@@ -121,7 +131,7 @@ function renderHeatsSection() {
                 return `
                 <div class="heat-row">
                   <div class="heat-row-top">
-                    <span>${i + 1}. ${esc(p.username)} <span style="color:var(--dim)">${esc(p.roll)}</span></span>
+                    <span>${i + 1}. ${esc(p.username)} <span style="color:var(--dim)">${esc(p.roll)}</span>${p.rejectedCount > 0 ? ` <span class="flag-warn" title="Rejected impossible keys">!${p.rejectedCount}</span>` : ''}</span>
                     <span>${p.correctChars} ch · ${p.accuracy}%</span>
                   </div>
                   <div class="heat-bar"><div class="heat-bar-fill" style="width:${pct}%"></div></div>
@@ -145,16 +155,23 @@ function renderDashboard() {
     (p) => p.approved && !p.isLate && (p.status === 'lobby' || p.status === 'qualified')
   ).length;
   const pending = data.players.filter((p) => !p.approved);
+  const q = searchQuery.trim().toLowerCase();
+  const filteredPlayers = q
+    ? data.players.filter((p) => p.roll.toLowerCase().includes(q) || p.name.toLowerCase().includes(q))
+    : data.players;
 
   root.innerHTML = `
     <div class="admin-wrap">
+      ${adminDisconnected ? '<div class="admin-banner">Disconnected from server — standings paused. Reconnecting…</div>' : ''}
       <header class="admin-header">
         <div>
           <h1 class="title">TypeRush Admin</h1>
-          <div class="subtitle">Students CSV: ${data.studentCount} · Lobby/Qualified: ${eligible} · Pending: ${pending.length}</div>
+          <div class="subtitle">Students: ${data.studentCount} · Ready: ${eligible} · Pending: ${pending.length}</div>
         </div>
-        <div class="row-btns">
+        <div class="row-btns" style="flex-wrap:wrap">
           <a class="admin-btn" href="/api/admin/export-csv?token=${encodeURIComponent(token)}" target="_blank">Export CSV</a>
+          ${pending.length ? `<button class="admin-btn" id="approve-all-btn">Approve All (${pending.length})</button>` : ''}
+          <button class="admin-btn ${resetArmed ? 'danger' : ''}" id="reset-contest-btn">${resetArmed ? 'Confirm Reset' : 'Reset Contest'}</button>
           ${
             data.pendingRematch
               ? `<button class="admin-btn primary" id="start-rematch-btn">Start Rematch (${data.pendingRematch.players.length})</button>`
@@ -194,7 +211,10 @@ function renderDashboard() {
       </section>
 
       <section class="admin-section">
-        <h2>Players (${data.players.length})</h2>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <h2>Players (${filteredPlayers.length}/${data.players.length})</h2>
+          <input id="player-search" class="admin-search" type="text" placeholder="Filter roll or name" value="${esc(searchQuery)}" />
+        </div>
         <div style="overflow-x:auto">
           <table class="admin-table">
             <thead>
@@ -202,8 +222,8 @@ function renderDashboard() {
             </thead>
             <tbody>
               ${
-                data.players.length
-                  ? data.players
+                filteredPlayers.length
+                  ? filteredPlayers
                       .map(
                         (p) => `
                         <tr>
@@ -272,6 +292,38 @@ function renderDashboard() {
   document.getElementById('start-rematch-btn')?.addEventListener('click', async () => {
     await api('/api/admin/start-round', { method: 'POST', body: { isRematch: true } });
     await loadFullState();
+  });
+
+  document.getElementById('approve-all-btn')?.addEventListener('click', async () => {
+    await api('/api/admin/approve-all', { method: 'POST' });
+    await loadFullState();
+  });
+
+  document.getElementById('reset-contest-btn')?.addEventListener('click', async () => {
+    if (!resetArmed) {
+      resetArmed = true;
+      renderDashboard();
+      setTimeout(() => {
+        if (resetArmed) {
+          resetArmed = false;
+          renderDashboard();
+        }
+      }, 4500);
+      return;
+    }
+    resetArmed = false;
+    await api('/api/admin/reset-contest', { method: 'POST' });
+    await loadFullState();
+  });
+
+  document.getElementById('player-search')?.addEventListener('input', (e) => {
+    searchQuery = e.target.value;
+    renderDashboard();
+    const el = document.getElementById('player-search');
+    if (el) {
+      el.focus();
+      el.setSelectionRange(searchQuery.length, searchQuery.length);
+    }
   });
 
   document.getElementById('csv-upload-btn')?.addEventListener('click', async () => {

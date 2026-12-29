@@ -50,12 +50,15 @@ export class ContestDB {
 
     const needsSsl =
       process.env.NODE_ENV === 'production' ||
+      String(process.env.DATABASE_URL).includes('neon.tech') ||
       String(process.env.DATABASE_URL).includes('render.com') ||
       String(process.env.DATABASE_URL).includes('sslmode=require');
 
     this.pool = new Pool({
       connectionString: process.env.DATABASE_URL,
       ssl: needsSsl ? { rejectUnauthorized: false } : false,
+      max: Number(process.env.PG_MAX_CONNECTIONS || 15),
+      idleTimeoutMillis: 30_000,
     });
 
     await this.pool.query(`
@@ -123,7 +126,78 @@ export class ContestDB {
       );
     `);
 
-    console.log('[DB] PostgreSQL connected & schema verified');
+    console.log('[DB] PostgreSQL connected & schema verified (Neon/Render ready)');
+  }
+
+  async approveAllPending() {
+    if (this.useMemory) {
+      const updated = [];
+      for (const p of this.mem.players.values()) {
+        if (!p.approved) {
+          p.approved = true;
+          p.status = p.isLate ? 'spectator' : 'lobby';
+          updated.push(p);
+        }
+      }
+      if (updated.length) saveFakeDbFile(this.mem);
+      return updated;
+    }
+    const { rows } = await this.pool.query(
+      `UPDATE players
+       SET approved = TRUE,
+           status = CASE WHEN is_late THEN 'spectator' ELSE 'lobby' END
+       WHERE approved = FALSE
+       RETURNING *`
+    );
+    return rows.map(this._mapPlayer);
+  }
+
+  async getLatestResultForRoll(roll) {
+    if (this.useMemory) {
+      const mine = this.mem.results
+        .filter((r) => r.roll === roll)
+        .sort((a, b) => b.roundNumber - a.roundNumber || b.id - a.id);
+      return mine[0] || null;
+    }
+    const { rows } = await this.pool.query(
+      `SELECT * FROM results WHERE roll = $1 ORDER BY round_number DESC, id DESC LIMIT 1`,
+      [roll]
+    );
+    if (!rows[0]) return null;
+    const r = rows[0];
+    return {
+      id: r.id,
+      roundId: r.round_id,
+      roundNumber: r.round_number,
+      heatId: r.heat_id,
+      heatNumber: r.heat_number,
+      roll: r.roll,
+      name: r.name,
+      correctChars: r.correct_chars,
+      wpm: Number(r.wpm),
+      accuracy: Number(r.accuracy),
+      position: r.position,
+      qualified: r.qualified,
+      createdAt: r.created_at,
+    };
+  }
+
+  async resetContestKeepStudents() {
+    if (this.useMemory) {
+      this.mem.players.clear();
+      this.mem.rounds.clear();
+      this.mem.heats.clear();
+      this.mem.heatPlayers = [];
+      this.mem.results = [];
+      this.mem.nextRoundId = 1;
+      this.mem.nextHeatId = 1;
+      this.mem.nextResultId = 1;
+      saveFakeDbFile(this.mem);
+      return;
+    }
+    await this.pool.query(`
+      TRUNCATE TABLE results, heat_players, heats, rounds, players RESTART IDENTITY CASCADE;
+    `);
   }
 
   /* ---- Students CSV ---- */
