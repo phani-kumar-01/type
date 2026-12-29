@@ -691,9 +691,9 @@ export class TrackRenderer {
       const clampedX = Math.max(startX, Math.min(endX, rx));
 
       if (racer.isPlayer) {
-        ctx.fillStyle = 'rgba(0,212,255,0.06)';
+        ctx.fillStyle = 'rgba(255,46,76,0.08)';
         ctx.fillRect(0, laneTop, w, Math.round(laneH));
-        ctx.fillStyle = 'rgba(0,212,255,0.26)';
+        ctx.fillStyle = 'rgba(255,46,76,0.34)';
         ctx.fillRect(0, laneTop, 6, Math.round(laneH));
       }
 
