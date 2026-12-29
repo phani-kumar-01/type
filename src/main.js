@@ -3,6 +3,7 @@ import './styles.css';
 import { CARS, getCarById } from './data/cars.js';
 import { sound } from './game/audio.js';
 import { drawCar } from './game/carRenderer.js';
+import { TrackRenderer } from './game/trackRenderer.js';
 
 document.body.classList.add('player-lock');
 
@@ -619,10 +620,30 @@ function updateClock() {
   }
 }
 
-/* ---- Simple 5-Car Canvas Track (reuses drawCar) ---- */
+/* ---- Real TrackRenderer Canvas (road texture, curbs, skyline, weather, F1 cars) ---- */
 function startTrackLoop() {
   const canvas = document.getElementById('race-canvas');
   if (!canvas) return;
+  const renderer = new TrackRenderer(canvas);
+  // Scope TrackRenderer sizing cleanly to the framed .track-wrap box
+  renderer.resize = function () {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(320, Math.round(rect.width));
+    const h = Math.max(180, Math.round(rect.height));
+    if (this.cachedW !== w || this.cachedH !== h) {
+      this.cachedW = w;
+      this.cachedH = h;
+      this.canvas.width = Math.round(w * dpr);
+      this.canvas.height = Math.round(h * dpr);
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.asphaltPattern = this.asphaltTile ? this.ctx.createPattern(this.asphaltTile, 'repeat') : null;
+      this.bgCacheKey = '';
+    }
+    return { w, h };
+  };
+
+  let worldScroll = 0;
   lastFrameTs = performance.now();
 
   const frame = (ts) => {
@@ -630,84 +651,58 @@ function startTrackLoop() {
     lastFrameTs = ts;
     updateClock();
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.max(320, Math.round(rect.width));
-    const h = Math.max(180, Math.round(rect.height));
-    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-    }
-
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    // Plain dark asphalt track
-    ctx.fillStyle = '#0d1016';
-    ctx.fillRect(0, 0, w, h);
-
-    const racers = state.racers || [];
-    const laneCount = Math.max(1, Math.min(5, racers.length || 1));
-    const laneH = h / laneCount;
-
-    // Leader-relative horizontal track scale (never hits the edge in 2 mins)
+    const racers = (state.racers || []).slice(0, 5);
     const maxChars = Math.max(120, ...racers.map((r) => r.correctChars || 0), state.correctChars || 0);
     const trackScale = Math.max(250, maxChars * 1.15);
+    const leaderWpm = Math.max(20, ...racers.map((r) => r.wpm || 0));
 
-    for (let i = 1; i < laneCount; i++) {
-      ctx.strokeStyle = '#1b2230';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([18, 22]);
-      ctx.beginPath();
-      ctx.moveTo(0, i * laneH);
-      ctx.lineTo(w, i * laneH);
-      ctx.stroke();
+    if (state.phase === 'running') {
+      worldScroll += dt * (110 + leaderWpm * 2.8);
+    } else if (state.phase === 'countdown') {
+      worldScroll += dt * 45;
     }
-    ctx.setLineDash([]);
 
-    const usableW = Math.max(120, w - 180);
-    const carScale = Math.max(0.55, Math.min(0.95, laneH / 58));
-
-    racers.slice(0, 5).forEach((r, idx) => {
+    const mappedRacers = racers.map((r, idx) => {
       const targetChars = r.roll === state.roll ? Math.max(state.correctChars, r.correctChars) : r.correctChars;
-      const targetNorm = Math.min(1, targetChars / trackScale);
+      const targetNorm = Math.min(0.96, targetChars / trackScale);
       const prevNorm = state.smoothProgress.get(r.roll) ?? 0;
       const smooth = prevNorm + (targetNorm - prevNorm) * Math.min(1, dt * 8);
       state.smoothProgress.set(r.roll, smooth);
 
-      const speed = state.phase === 'running' ? Math.max(2, (r.wpm || 0) * 0.22) : 0;
+      const speed = state.phase === 'running' ? Math.max(3, (r.wpm || 0) * 0.24) : 1;
       const spin = (state.wheelSpin.get(r.roll) || 0) + dt * speed;
       state.wheelSpin.set(r.roll, spin);
 
-      const laneY = idx * laneH + laneH * 0.56;
-      const carX = 86 + smooth * usableW;
-      const bounce = state.phase === 'running' ? Math.sin(ts * 0.018 + idx * 1.7) * 1.2 : 0;
-
-      if (r.roll === state.roll) {
-        ctx.fillStyle = 'rgba(0,212,255,0.06)';
-        ctx.fillRect(0, idx * laneH, w, laneH);
-      }
-
-      drawCar(ctx, {
-        x: carX,
-        y: laneY,
-        scale: carScale,
+      return {
+        id: r.roll,
+        name: r.username || r.name || '',
+        isPlayer: r.roll === state.roll,
         carId: r.carId || 'williams-fw46',
         paintId: getCarById(r.carId || 'williams-fw46').defaultPaint,
+        progress: smooth,
+        wpm: r.wpm || 0,
         wheelSpin: spin,
-        nitro: false,
-        errorFlash: r.errorActive ? 0.8 : 0,
-        bob: bounce,
-        showHeadlights: false,
-        time: ts / 1000,
-      });
-
-      // Username label
-      ctx.font = '500 12px "JetBrains Mono", monospace';
-      ctx.fillStyle = r.roll === state.roll ? '#00d4ff' : '#8b96a9';
-      ctx.textAlign = 'left';
-      ctx.fillText(r.username || r.name || '', 16, laneY - 12 * carScale);
+        nitroActive: false,
+        errorFlash: r.errorActive ? 0.75 : 0,
+        lane: idx,
+      };
     });
+
+    const me = mappedRacers.find((r) => r.isPlayer);
+
+    renderer.render(
+      {
+        trackId: 'neon-expressway',
+        worldScroll,
+        playerSpeedNorm: Math.min(1.4, leaderWpm / 85),
+        playerProgress: me ? me.progress : mappedRacers[0]?.progress || 0,
+        playerNitroActive: false,
+        compactTrack: false,
+        racers: mappedRacers,
+        slipstreamTarget: null,
+      },
+      ts / 1000
+    );
 
     raceRafId = requestAnimationFrame(frame);
   };
