@@ -163,6 +163,25 @@ function drawF1ChassisPath(ctx, isClassic) {
   ctx.closePath();
 }
 
+let _carbonPattern = null;
+function getCarbonPattern(ctx) {
+  if (_carbonPattern) return _carbonPattern;
+  const c = document.createElement('canvas');
+  c.width = 8;
+  c.height = 8;
+  const t = c.getContext('2d');
+  t.fillStyle = '#121620';
+  t.fillRect(0, 0, 8, 8);
+  t.fillStyle = '#1d2433';
+  t.fillRect(0, 0, 4, 4);
+  t.fillRect(4, 4, 4, 4);
+  t.fillStyle = 'rgba(255,255,255,0.06)';
+  t.fillRect(0, 0, 2, 2);
+  t.fillRect(4, 4, 2, 2);
+  _carbonPattern = ctx.createPattern(c, 'repeat');
+  return _carbonPattern;
+}
+
 export function drawCar(
   ctx,
   {
@@ -193,7 +212,18 @@ export function drawCar(
   ctx.translate(x, y + bob);
   ctx.scale(scale, scale);
 
-  // 1. Soft ambient occlusion ground shadow + plank shadow
+  // 1. Soft ambient occlusion ground shadow + plank shadow + subtle wet-asphalt reflection
+  const reflGrad = ctx.createLinearGradient(0, 14, 0, 32);
+  reflGrad.addColorStop(0, paint.glow);
+  reflGrad.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.save();
+  ctx.globalAlpha = 0.24;
+  ctx.fillStyle = reflGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 21, 64, 9, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
   const softShadow = ctx.createRadialGradient(0, 19, 12, 0, 19, 80);
   softShadow.addColorStop(0, 'rgba(0,0,0,0.72)');
   softShadow.addColorStop(0.55, 'rgba(0,0,0,0.28)');
@@ -260,11 +290,14 @@ export function drawCar(
     ctx.fill();
   }
 
-  // 5. Rear carbon fiber floor & diffuser edge (ground-effect skirt)
-  ctx.fillStyle = '#0D1017';
-  ctx.fillRect(-52, 9, 92, 4.5);
+  // 5. Rear carbon fiber floor & diffuser edge (woven PBR carbon twill)
+  const carbon = getCarbonPattern(ctx);
+  ctx.fillStyle = carbon || '#0D1017';
+  ctx.fillRect(-52, 9, 92, 4.8);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillRect(-52, 9, 92, 1);
   ctx.fillStyle = stripe;
-  ctx.globalAlpha = 0.65;
+  ctx.globalAlpha = 0.72;
   ctx.fillRect(-46, 12.2, 76, 1.3);
   ctx.globalAlpha = 1;
 
@@ -336,15 +369,32 @@ export function drawCar(
 
   ctx.clip();
 
-  // Clearcoat overhead studio highlight
+  // Clearcoat overhead studio highlight + animated passing-lamp reflection sweep
   const sheen = ctx.createLinearGradient(-56, -24, 58, 4);
   sheen.addColorStop(0, 'rgba(255,255,255,0)');
-  sheen.addColorStop(0.32, 'rgba(255,255,255,0.36)');
+  sheen.addColorStop(0.32, 'rgba(255,255,255,0.38)');
   sheen.addColorStop(0.5, 'rgba(255,255,255,0.06)');
-  sheen.addColorStop(0.76, 'rgba(255,255,255,0.22)');
+  sheen.addColorStop(0.76, 'rgba(255,255,255,0.26)');
   sheen.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = sheen;
   ctx.fillRect(-72, -26, 146, 22);
+
+  // Dynamic environment specular sweep gliding across clearcoat
+  const sweepX = ((time * 95 + x * 0.4) % 240) - 120;
+  const envSweep = ctx.createLinearGradient(sweepX - 24, -24, sweepX + 24, 12);
+  envSweep.addColorStop(0, 'rgba(255,255,255,0)');
+  envSweep.addColorStop(0.5, 'rgba(255,255,255,0.22)');
+  envSweep.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = envSweep;
+  ctx.fillRect(-72, -26, 146, 38);
+
+  // Sculpted upper shoulder bevel highlight (crisp anodized reflection line)
+  ctx.beginPath();
+  ctx.moveTo(-48, -12);
+  ctx.quadraticCurveTo(-8, -15, 56, 2);
+  ctx.strokeStyle = 'rgba(255,255,255,0.44)';
+  ctx.lineWidth = 1.05;
+  ctx.stroke();
 
   // Authentic team livery swoosh / pin-stripe
   ctx.fillStyle = stripe;

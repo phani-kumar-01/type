@@ -207,6 +207,15 @@ export class TrackRenderer {
       ctx.restore();
     }
 
+    // Wet-asphalt PBR Fresnel sheen reflecting the diffused horizon light
+    const wetSheen = ctx.createLinearGradient(0, roadTop, 0, roadBottom);
+    wetSheen.addColorStop(0, 'rgba(180,220,255,0.08)');
+    wetSheen.addColorStop(0.28, 'rgba(255,255,255,0.03)');
+    wetSheen.addColorStop(0.52, 'rgba(120,200,255,0.06)');
+    wetSheen.addColorStop(1, 'rgba(0,0,0,0.16)');
+    ctx.fillStyle = wetSheen;
+    ctx.fillRect(0, roadTop, w, roadHeight);
+
     // 4. Crisp FIA rumble curbs
     const curbSeg = 52;
     const curbOffset = (scroll * 1.4) % (curbSeg * 2);
@@ -239,14 +248,23 @@ export class TrackRenderer {
     }
     ctx.stroke();
 
-    // Fast trackside lamp poles
+    // Fast trackside lamp poles + diffused wet-road light pools
     const lampPeriod = 360;
     const lampOffset = (scroll * 1.4) % lampPeriod;
     for (let x = -lampPeriod - lampOffset; x < w + lampPeriod; x += lampPeriod) {
       ctx.fillStyle = 'rgba(220,232,248,0.1)';
       ctx.fillRect(x, roadTop - 38, 3, 38);
-      ctx.fillStyle = 'rgba(235,244,255,0.34)';
+      ctx.fillStyle = 'rgba(235,244,255,0.38)';
       ctx.fillRect(x - 4, roadTop - 40, 11, 2.5);
+
+      // Soft elliptical specular pool on wet asphalt
+      const pool = ctx.createRadialGradient(x + 2, roadTop + 26, 4, x + 2, roadTop + 26, 76);
+      pool.addColorStop(0, 'rgba(190,232,255,0.14)');
+      pool.addColorStop(1, 'rgba(190,232,255,0)');
+      ctx.fillStyle = pool;
+      ctx.beginPath();
+      ctx.ellipse(x + 2, roadTop + 26, 76, 22, 0, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // 6. Checkered Finish line
