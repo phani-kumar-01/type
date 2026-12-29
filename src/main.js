@@ -1,489 +1,747 @@
+import { io } from 'socket.io-client';
 import './styles.css';
-import { CARS, TRACKS, getCarById, getTrackById } from './data/cars.js';
+import { CARS, getCarById } from './data/cars.js';
 import { sound } from './game/audio.js';
-import { RaceEngine } from './game/engine.js';
-import { TrackRenderer } from './game/trackRenderer.js';
+import { drawCar } from './game/carRenderer.js';
+
+document.body.classList.add('player-lock');
 
 const app = document.getElementById('app');
+const socket = io();
 
-let selectedTrackId = TRACKS[0].id;
-let selectedCarId = CARS[7].id; // Start in the Red Bull RB20 — all 8 real F1 cars unlocked!
-let soundEnabled = true;
+// Persistent device token (enforces 1 device per roll number)
+function getDeviceToken() {
+  let tok = localStorage.getItem('tr_device_token');
+  if (!tok) {
+    tok = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    localStorage.setItem('tr_device_token', tok);
+  }
+  return tok;
+}
 
-let canvasEl = null;
-let trackRenderer = null;
-let engine = null;
+const state = {
+  screen: 'roll', // roll | confirm | unknown_name | pending | car | lobby | race | waiting_round | result | spectator | removed
+  roll: localStorage.getItem('tr_roll') || '',
+  name: '',
+  username: '',
+  carIndex: 0,
+  deviceToken: getDeviceToken(),
+  joinedCount: 0,
+  error: '',
+  // Race state
+  heatId: null,
+  roundNumber: 0,
+  heatNumber: 0,
+  text: '',
+  correctChars: 0,
+  errorActive: false,
+  startTimeMs: 0,
+  endTimeMs: 0,
+  serverOffsetMs: 0,
+  phase: 'idle', // countdown | running | finished
+  racers: [], // [{ roll, username, carId, lane, correctChars, wpm, errorActive }]
+  smoothProgress: new Map(), // roll -> smoothed visual progress
+  wheelSpin: new Map(), // roll -> spin angle
+  // Result
+  result: null,
+};
 
-// O(1) incremental typing DOM cache
-let lastBuiltPassage = '';
-let streamCharEls = [];
-let lastActiveIdx = -1;
-let lastErrorIdx = -1;
-let lastTypedLen = 0;
-let minimapDots = new Map();
-let lastHudUpdate = 0;
+let raceRafId = null;
+let carouselRafId = null;
+let lastFrameTs = 0;
 
-function formatTime(sec) {
-  const s = Math.max(0, sec || 0);
-  const mins = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${mins}:${rem.toFixed(1).padStart(4, '0')}`;
+function stopLoops() {
+  if (raceRafId) {
+    cancelAnimationFrame(raceRafId);
+    raceRafId = null;
+  }
+  if (carouselRafId) {
+    cancelAnimationFrame(carouselRafId);
+    carouselRafId = null;
+  }
 }
 
 function escapeHtml(str) {
-  return String(str)
+  return String(str || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 }
 
-function getSelectedPaint() {
-  return getCarById(selectedCarId).defaultPaint;
+function formatClock(ms) {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-function mountShell() {
-  app.innerHTML = `
-    <div class="app-shell">
-      <canvas class="bg-canvas" id="race-canvas"></canvas>
+/* ---- Socket Events ---- */
+socket.on('connect', () => {
+  if (state.roll) {
+    socket.emit('player:reconnect', { roll: state.roll, deviceToken: state.deviceToken }, (res) => {
+      if (!res?.ok) return;
+      state.name = res.player.name;
+      state.username = res.player.username;
+      const carIdx = CARS.findIndex((c) => c.id === res.player.carId);
+      if (carIdx >= 0) state.carIndex = carIdx;
+      state.serverOffsetMs = (res.serverTimeMs || Date.now()) - Date.now();
 
-      <header class="topbar" id="topbar">
-        <div class="brand" id="brand-home">
-          <div class="brand-mark">F1</div>
-          <div class="brand-text">
-            <span class="brand-title">TypeRush</span>
-          </div>
-        </div>
-
-        <div class="bar-selectors">
-          <select id="track-select" class="clean-select" aria-label="Circuit">
-            ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === selectedTrackId ? 'selected' : ''}>${escapeHtml(t.name)} (${t.lengthLabel})</option>`).join('')}
-          </select>
-
-          <select id="car-select" class="clean-select" aria-label="Formula 1 Car">
-            ${CARS.map((c) => `<option value="${c.id}" ${c.id === selectedCarId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
-          </select>
-        </div>
-
-        <div class="hud-profile">
-          <button class="icon-btn active" id="toggle-sound" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
-          <button class="primary-cta compact-cta" id="quick-race-btn">Race</button>
-        </div>
-      </header>
-
-      <main class="main-stage" id="main-stage"></main>
-    </div>
-  `;
-
-  canvasEl = document.getElementById('race-canvas');
-  trackRenderer = new TrackRenderer(canvasEl);
-
-  engine = new RaceEngine({
-    onUpdate: (snap) => {
-      if (trackRenderer) {
-        trackRenderer.render(snap, performance.now() / 1000);
+      if (res.activeHeat && res.text && res.player.status === 'racing') {
+        enterRaceState(res.activeHeat, res.text);
+      } else if (res.player.status === 'pending_approval') {
+        state.screen = 'pending';
+        render();
+      } else if (res.player.isLate || res.player.status === 'spectator') {
+        state.screen = 'spectator';
+        if (res.activeHeat) {
+          state.racers = res.activeHeat.players;
+          state.startTimeMs = res.activeHeat.startTimeMs || Date.now();
+          state.endTimeMs = res.activeHeat.endTimeMs || Date.now();
+          state.phase = res.activeHeat.status;
+        }
+        render();
+      } else if (res.player.status === 'eliminated') {
+        state.screen = 'result';
+        state.result = state.result || { position: '-', qualified: false, outcome: 'eliminated' };
+        render();
+      } else if (res.player.status === 'lobby' || res.player.status === 'qualified') {
+        state.screen = 'lobby';
+        render();
       }
-      if (snap.phase === 'countdown' || snap.phase === 'racing') {
-        updateLiveRaceDOM(snap);
-      }
-    },
-    onCountdown: (num) => {
-      const cd = document.getElementById('countdown-overlay');
-      if (!cd) return;
-      if (num > 0) {
-        cd.innerHTML = `<div class="countdown-num">${num}</div>`;
-      } else {
-        cd.innerHTML = `<div class="countdown-num go">GO!</div>`;
-        setTimeout(() => {
-          const el = document.getElementById('countdown-overlay');
-          if (el) el.innerHTML = '';
-        }, 420);
-      }
-    },
-    onFinish: (summary) => showResultsModal(summary),
-  });
-
-  document.getElementById('track-select')?.addEventListener('change', (e) => {
-    selectedTrackId = e.target.value;
-    startIdle();
-    if (engine.phase === 'idle') renderLobbyDOM();
-  });
-
-  document.getElementById('car-select')?.addEventListener('change', (e) => {
-    selectedCarId = e.target.value;
-    startIdle();
-    if (engine.phase === 'idle') renderLobbyDOM();
-  });
-
-  document.getElementById('brand-home')?.addEventListener('click', () => {
-    removeResults();
-    startIdle();
-    renderLobbyDOM();
-  });
-
-  document.getElementById('toggle-sound')?.addEventListener('click', (e) => {
-    soundEnabled = !soundEnabled;
-    sound.setEnabled(soundEnabled);
-    e.currentTarget.textContent = soundEnabled ? '🔊' : '🔇';
-    e.currentTarget.classList.toggle('active', soundEnabled);
-  });
-
-  document.getElementById('quick-race-btn')?.addEventListener('click', () => {
-    removeResults();
-    startRace();
-  });
-
-  bindGlobalKeys();
-  startIdle();
-  renderLobbyDOM();
-}
-
-function startIdle() {
-  engine.startIdlePreview({
-    trackId: selectedTrackId,
-    playerCarId: selectedCarId,
-    playerPaintId: getSelectedPaint(),
-    playerName: 'You',
-  });
-}
-
-function removeResults() {
-  document.getElementById('results-overlay')?.remove();
-}
-
-function renderLobbyDOM() {
-  const stage = document.getElementById('main-stage');
-  if (!stage) return;
-  const track = getTrackById(selectedTrackId);
-  const car = getCarById(selectedCarId);
-
-  stage.innerHTML = `
-    <div class="lobby-wrap">
-      <div class="lobby-hero">
-        <h1>${escapeHtml(track.name)}</h1>
-        <p>${escapeHtml(car.name)} · ${track.lengthLabel} · Press <kbd>Enter</kbd> or hit Race</p>
-      </div>
-
-      <div class="lobby-deck minimal-deck">
-        <div class="track-strip">
-          ${TRACKS.map(
-            (t) => `
-              <button class="track-card ${t.id === selectedTrackId ? 'selected' : ''}" data-track="${t.id}" style="--track-accent:${t.accent}">
-                <div class="track-swatch" style="background:linear-gradient(90deg, ${t.accent}, ${t.skyBot})"></div>
-                <div class="track-name">${escapeHtml(t.name)}</div>
-                <div class="track-meta"><span>${t.lengthLabel}</span><span>${t.targetWords}w</span></div>
-              </button>
-            `
-          ).join('')}
-        </div>
-        <button class="primary-cta" id="start-race-btn" style="align-self:flex-end">Start Race</button>
-      </div>
-    </div>
-  `;
-
-  stage.querySelectorAll('[data-track]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      selectedTrackId = btn.getAttribute('data-track');
-      const sel = document.getElementById('track-select');
-      if (sel) sel.value = selectedTrackId;
-      startIdle();
-      renderLobbyDOM();
     });
-  });
-
-  document.getElementById('start-race-btn')?.addEventListener('click', startRace);
-}
-
-function startRace() {
-  removeResults();
-  lastBuiltPassage = '';
-  engine.setup({
-    trackId: selectedTrackId,
-    difficultyId: 'street',
-    category: 'racing',
-    customText: '',
-    mode: 'battle',
-    playerCarId: selectedCarId,
-    playerPaintId: getSelectedPaint(),
-    playerName: 'You',
-  });
-  renderActiveRaceDOM();
-}
-
-function renderActiveRaceDOM() {
-  const stage = document.getElementById('main-stage');
-  if (!stage) return;
-  const track = getTrackById(selectedTrackId);
-  const snap = engine.getSnapshot();
-
-  stage.innerHTML = `
-    <div class="race-stage">
-      <div class="minimap-bar">
-        <span class="minimap-label">${escapeHtml(track.name)}</span>
-        <div class="minimap-track" id="minimap-track">
-          <div class="minimap-progress-fill" id="minimap-fill" style="width:0%"></div>
-        </div>
-        <span class="minimap-label" id="minimap-pct">0%</span>
-      </div>
-
-      <div class="countdown-overlay" id="countdown-overlay"></div>
-
-      <section class="typing-deck">
-        <div class="telemetry-strip">
-          <div class="tele-metrics">
-            <div class="tele-item"><span class="tele-val cyan" id="hud-wpm">0</span><span class="tele-lbl">WPM</span></div>
-            <div class="tele-item"><span class="tele-val emerald" id="hud-acc">100%</span><span class="tele-lbl">ACC</span></div>
-            <div class="tele-item"><span class="tele-val gold" id="hud-place">1/${snap.totalRacers}</span><span class="tele-lbl">POS</span></div>
-            <div class="tele-item"><span class="tele-val" id="hud-time">0:00.0</span><span class="tele-lbl">TIME</span></div>
-          </div>
-
-          <div class="nitro-control">
-            <div class="nitro-bar-wrap"><div class="nitro-bar-fill" id="nitro-fill" style="width:20%"></div></div>
-            <button class="nitro-btn" id="nitro-btn" disabled>Nitro [Tab]</button>
-            <button class="secondary-cta" id="quit-race-btn" style="padding:5px 12px;font-size:11px">Back</button>
-          </div>
-        </div>
-
-        <div class="scroll-stream-viewport" id="stream-viewport">
-          <div class="scroll-stream-text" id="stream-text"></div>
-        </div>
-      </section>
-    </div>
-  `;
-
-  document.getElementById('nitro-btn')?.addEventListener('click', () => engine.activateNitro());
-  document.getElementById('quit-race-btn')?.addEventListener('click', () => {
-    startIdle();
-    renderLobbyDOM();
-  });
-
-  renderStreamText(snap);
-  updateLiveRaceDOM(snap);
-}
-
-function buildStreamOnce(passage) {
-  const container = document.getElementById('stream-text');
-  if (!container) return;
-  const frag = document.createDocumentFragment();
-  streamCharEls = new Array(passage.length);
-  for (let i = 0; i < passage.length; i++) {
-    const span = document.createElement('span');
-    span.className = 'ch';
-    span.textContent = passage[i];
-    streamCharEls[i] = span;
-    frag.appendChild(span);
   }
-  container.textContent = '';
-  container.appendChild(frag);
-  lastBuiltPassage = passage;
-  lastActiveIdx = -1;
-  lastErrorIdx = -1;
-  lastTypedLen = 0;
-}
+});
 
-function renderStreamText(snap) {
-  const container = document.getElementById('stream-text');
-  if (!container) return;
+socket.on('lobby:count', ({ joinedCount }) => {
+  state.joinedCount = joinedCount;
+  const el = document.getElementById('lobby-count');
+  if (el) el.textContent = String(joinedCount);
+});
 
-  if (snap.passage !== lastBuiltPassage || streamCharEls.length !== snap.passage.length) {
-    buildStreamOnce(snap.passage);
-  }
+socket.on('player:approved', ({ status }) => {
+  state.screen = status === 'spectator' ? 'spectator' : 'car';
+  render();
+});
 
-  const typedLen = snap.typed.length;
-  const errIdx = snap.errorIndex;
+socket.on('player:removed', () => {
+  localStorage.removeItem('tr_roll');
+  state.roll = '';
+  state.screen = 'removed';
+  render();
+});
 
-  if (typedLen > lastTypedLen) {
-    for (let i = lastTypedLen; i < typedLen; i++) {
-      const el = streamCharEls[i];
-      if (el) el.className = snap.passage[i] === ' ' ? 'ch done done-space' : 'ch done';
+socket.on('heat:countdown', (data) => {
+  state.serverOffsetMs = (data.serverTimeMs || Date.now()) - Date.now();
+  enterRaceState(
+    {
+      id: data.heatId,
+      roundNumber: data.roundNumber,
+      heatNumber: data.heatNumber,
+      startTimeMs: data.startTimeMs,
+      endTimeMs: data.endTimeMs,
+      status: 'countdown',
+      players: data.players,
+    },
+    data.text
+  );
+  sound.playCountdown(false);
+});
+
+socket.on('heat:start', (data) => {
+  state.phase = 'running';
+  state.startTimeMs = data.startTimeMs;
+  state.endTimeMs = data.endTimeMs;
+  state.serverOffsetMs = (data.serverTimeMs || Date.now()) - Date.now();
+  sound.playCountdown(true);
+  const cd = document.getElementById('countdown-el');
+  if (cd) cd.style.display = 'none';
+});
+
+socket.on('heat:tick', (heat) => {
+  state.racers = heat.players || [];
+  state.phase = heat.status;
+  if (heat.startTimeMs) state.startTimeMs = heat.startTimeMs;
+  if (heat.endTimeMs) state.endTimeMs = heat.endTimeMs;
+
+  if (state.screen === 'race') {
+    const me = state.racers.find((r) => r.roll === state.roll);
+    if (me) {
+      // Gently reconcile server-verified count if server rejected impossible keys
+      if (me.correctChars < state.correctChars - 3 || state.correctChars === 0) {
+        state.correctChars = me.correctChars;
+        state.errorActive = me.errorActive;
+        updateTape();
+      }
     }
-  } else if (typedLen < lastTypedLen) {
-    for (let i = typedLen; i < lastTypedLen; i++) {
-      const el = streamCharEls[i];
-      if (el) el.className = 'ch';
-    }
+    updateClock();
+  } else if (state.screen === 'spectator') {
+    updateClock();
   }
-  lastTypedLen = typedLen;
+});
 
-  if (lastActiveIdx >= 0 && lastActiveIdx !== typedLen && lastActiveIdx >= typedLen) {
-    const prev = streamCharEls[lastActiveIdx];
-    if (prev && prev.className.includes('active')) prev.className = 'ch';
-  }
-  if (lastErrorIdx >= 0 && lastErrorIdx !== errIdx && lastErrorIdx >= typedLen) {
-    const prev = streamCharEls[lastErrorIdx];
-    if (prev) prev.className = lastErrorIdx === typedLen ? 'ch active' : 'ch';
-  }
+socket.on('heat:waiting_round', () => {
+  state.phase = 'finished';
+  state.screen = 'waiting_round';
+  stopLoops();
+  sound.playFinish(false);
+  render();
+});
 
-  if (errIdx >= 0 && streamCharEls[errIdx]) {
-    streamCharEls[errIdx].className = 'ch error';
-  } else if (typedLen < streamCharEls.length && streamCharEls[typedLen]) {
-    streamCharEls[typedLen].className = 'ch active';
-  }
+socket.on('race:result', (res) => {
+  state.phase = 'finished';
+  state.result = res;
+  state.screen = 'result';
+  stopLoops();
+  sound.playFinish(Boolean(res.qualified));
+  render();
+});
 
-  const scrollTarget = errIdx >= 0 ? streamCharEls[errIdx] : streamCharEls[typedLen];
-  if (scrollTarget && (typedLen !== lastActiveIdx || errIdx !== lastErrorIdx)) {
-    const viewport = document.getElementById('stream-viewport');
-    if (viewport) {
-      const targetTop = scrollTarget.offsetTop - viewport.clientHeight * 0.34;
-      viewport.scrollTop = Math.max(0, targetTop);
-    }
-  }
+function enterRaceState(heat, text) {
+  stopLoops();
+  state.heatId = heat.id;
+  state.roundNumber = heat.roundNumber;
+  state.heatNumber = heat.heatNumber;
+  state.text = text;
+  state.startTimeMs = heat.startTimeMs || Date.now();
+  state.endTimeMs = heat.endTimeMs || Date.now() + 120_000;
+  state.phase = heat.status || 'countdown';
+  state.racers = heat.players || [];
 
-  lastActiveIdx = typedLen;
-  lastErrorIdx = errIdx;
+  const me = state.racers.find((r) => r.roll === state.roll);
+  state.correctChars = me ? me.correctChars : 0;
+  state.errorActive = me ? Boolean(me.errorActive) : false;
+
+  state.screen = 'race';
+  render();
 }
 
-function updateLiveRaceDOM(snap) {
-  renderStreamText(snap);
+/* ---- Render Views ---- */
+function render() {
+  stopLoops();
 
-  const now = performance.now();
-  if (now - lastHudUpdate < 70 && snap.phase === 'racing') return;
-  lastHudUpdate = now;
-
-  const wpmEl = document.getElementById('hud-wpm');
-  if (!wpmEl) return;
-
-  wpmEl.textContent = String(snap.wpm);
-  document.getElementById('hud-acc').textContent = `${snap.accuracy}%`;
-  document.getElementById('hud-place').textContent = `${snap.place}/${snap.totalRacers}`;
-  document.getElementById('hud-time').textContent = formatTime(snap.elapsed);
-
-  const nitroFill = document.getElementById('nitro-fill');
-  const nitroBtn = document.getElementById('nitro-btn');
-  if (nitroFill) {
-    nitroFill.style.width = `${snap.playerNitroActive ? 100 : Math.round(snap.nitro)}%`;
-    nitroFill.classList.toggle('active', snap.playerNitroActive);
-  }
-  if (nitroBtn) {
-    const ready = !snap.playerNitroActive && snap.nitro >= 35;
-    nitroBtn.disabled = !ready;
-    nitroBtn.classList.toggle('ready', ready);
-    nitroBtn.textContent = snap.playerNitroActive ? 'BOOST!' : `Nitro ${Math.round(snap.nitro)}%`;
-  }
-
-  const pct = Math.round(snap.playerProgress * 100);
-  const fill = document.getElementById('minimap-fill');
-  const pctEl = document.getElementById('minimap-pct');
-  if (fill) fill.style.width = `${pct}%`;
-  if (pctEl) pctEl.textContent = `${pct}%`;
-
-  const mmTrack = document.getElementById('minimap-track');
-  if (mmTrack) {
-    if (minimapDots.size !== snap.racers.length || !mmTrack.contains(minimapDots.values().next().value)) {
-      mmTrack.querySelectorAll('.minimap-dot').forEach((n) => n.remove());
-      minimapDots.clear();
-      snap.racers.forEach((r) => {
-        const dot = document.createElement('div');
-        dot.className = `minimap-dot ${r.isPlayer ? 'player' : ''}`;
-        if (!r.isPlayer) dot.style.background = '#ff7a18';
-        dot.title = r.name;
-        mmTrack.appendChild(dot);
-        minimapDots.set(r.id, dot);
+  if (state.screen === 'roll') {
+    app.innerHTML = `
+      <main class="screen">
+        <form class="task-box" id="roll-form" autocomplete="off">
+          <h1 class="title">TypeRush</h1>
+          <input class="field" id="roll-input" type="text" placeholder="Enter roll number" value="${escapeHtml(state.roll)}" autocomplete="off" spellcheck="false" autofocus />
+          <div class="error-msg">${escapeHtml(state.error)}</div>
+          <button class="btn" type="submit">Continue</button>
+        </form>
+      </main>
+    `;
+    const input = document.getElementById('roll-input');
+    input?.focus();
+    document.getElementById('roll-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const roll = (input.value || '').trim().toUpperCase();
+      if (!roll) {
+        state.error = 'Enter your roll number.';
+        render();
+        return;
+      }
+      state.error = '';
+      socket.emit('player:lookup', roll, (res) => {
+        if (!res?.ok) {
+          state.error = res?.error || 'Lookup failed.';
+          render();
+          return;
+        }
+        state.roll = res.roll;
+        state.name = res.name || '';
+        state.screen = res.found ? 'confirm' : 'unknown_name';
+        render();
       });
-    }
-    snap.racers.forEach((r) => {
-      const dot = minimapDots.get(r.id);
-      if (dot) dot.style.left = `${Math.min(100, Math.max(0, r.progress * 100))}%`;
     });
+    return;
+  }
+
+  if (state.screen === 'confirm') {
+    app.innerHTML = `
+      <main class="screen">
+        <div class="task-box">
+          <div class="subtitle">${escapeHtml(state.roll)}</div>
+          <h1 class="title">${escapeHtml(state.name)}</h1>
+          <div class="error-msg">${escapeHtml(state.error)}</div>
+          <div class="row-btns">
+            <button class="btn btn-ghost" id="btn-back">Back</button>
+            <button class="btn" id="btn-confirm">Confirm</button>
+          </div>
+        </div>
+      </main>
+    `;
+    document.getElementById('btn-back')?.addEventListener('click', () => {
+      state.error = '';
+      state.screen = 'roll';
+      render();
+    });
+    document.getElementById('btn-confirm')?.addEventListener('click', () => registerPlayer());
+    return;
+  }
+
+  if (state.screen === 'unknown_name') {
+    app.innerHTML = `
+      <main class="screen">
+        <form class="task-box" id="name-form" autocomplete="off">
+          <div class="subtitle">${escapeHtml(state.roll)}</div>
+          <h1 class="title">Enter your name</h1>
+          <input class="field" id="name-input" type="text" placeholder="Full name" value="${escapeHtml(state.name)}" autocomplete="off" autofocus />
+          <div class="error-msg">${escapeHtml(state.error)}</div>
+          <div class="row-btns">
+            <button class="btn btn-ghost" type="button" id="btn-back">Back</button>
+            <button class="btn" type="submit">Request Approval</button>
+          </div>
+        </form>
+      </main>
+    `;
+    document.getElementById('btn-back')?.addEventListener('click', () => {
+      state.error = '';
+      state.screen = 'roll';
+      render();
+    });
+    document.getElementById('name-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      state.name = (document.getElementById('name-input')?.value || '').trim();
+      if (!state.name) {
+        state.error = 'Enter your name.';
+        render();
+        return;
+      }
+      registerPlayer();
+    });
+    return;
+  }
+
+  if (state.screen === 'pending') {
+    app.innerHTML = `
+      <main class="screen">
+        <div class="task-box">
+          <h1 class="title">${escapeHtml(state.name)}</h1>
+          <p class="subtitle">Waiting for admin approval</p>
+        </div>
+      </main>
+    `;
+    return;
+  }
+
+  if (state.screen === 'car') {
+    const car = CARS[state.carIndex];
+    app.innerHTML = `
+      <main class="screen">
+        <div class="task-box" style="width:min(600px,100%)">
+          <h1 class="title">Choose a car</h1>
+          <div class="carousel-wrap">
+            <button class="arrow-btn" id="car-prev" aria-label="Previous car">&lt;</button>
+            <canvas class="carousel-canvas" id="car-preview"></canvas>
+            <button class="arrow-btn" id="car-next" aria-label="Next car">&gt;</button>
+          </div>
+          <div class="car-label">${escapeHtml(car.name)}</div>
+          <button class="btn" id="car-ready">Ready</button>
+        </div>
+      </main>
+    `;
+    document.getElementById('car-prev')?.addEventListener('click', () => {
+      state.carIndex = (state.carIndex - 1 + CARS.length) % CARS.length;
+      render();
+    });
+    document.getElementById('car-next')?.addEventListener('click', () => {
+      state.carIndex = (state.carIndex + 1) % CARS.length;
+      render();
+    });
+    document.getElementById('car-ready')?.addEventListener('click', () => {
+      const chosen = CARS[state.carIndex];
+      socket.emit('player:selectCar', { carId: chosen.id }, () => {
+        state.screen = 'lobby';
+        render();
+      });
+    });
+    startCarouselPreview(car.id);
+    return;
+  }
+
+  if (state.screen === 'lobby') {
+    app.innerHTML = `
+      <main class="screen">
+        <div class="task-box">
+          <div class="count-big" id="lobby-count">${state.joinedCount}</div>
+          <p class="subtitle">Waiting for start</p>
+        </div>
+      </main>
+    `;
+    return;
+  }
+
+  if (state.screen === 'spectator') {
+    app.innerHTML = `
+      <main class="race-screen">
+        <div class="timer-display" id="timer-el">WATCHING</div>
+        <div class="track-wrap">
+          <canvas class="race-canvas" id="race-canvas"></canvas>
+        </div>
+        <div class="subtitle" style="text-align:center">Contest in progress</div>
+      </main>
+    `;
+    startTrackLoop();
+    return;
+  }
+
+  if (state.screen === 'waiting_round') {
+    app.innerHTML = `
+      <main class="screen">
+        <div class="task-box">
+          <h1 class="title">Heat finished</h1>
+          <p class="subtitle">Waiting for other heats</p>
+        </div>
+      </main>
+    `;
+    return;
+  }
+
+  if (state.screen === 'result') {
+    const r = state.result || {};
+    const statusText = r.champion
+      ? 'Champion'
+      : r.outcome === 'rematch'
+      ? 'Rematch'
+      : r.qualified
+      ? 'Qualified'
+      : 'Eliminated';
+    app.innerHTML = `
+      <main class="screen">
+        <div class="task-box">
+          <div class="result-pos">#${r.position || '-'}</div>
+          <div class="result-status ${r.qualified || r.outcome === 'rematch' ? '' : 'eliminated'}">${statusText}</div>
+          <p class="subtitle">${r.qualified || r.outcome === 'rematch' ? 'Waiting for next round' : 'Thank you for racing'}</p>
+        </div>
+      </main>
+    `;
+    return;
+  }
+
+  if (state.screen === 'removed') {
+    app.innerHTML = `
+      <main class="screen">
+        <div class="task-box">
+          <h1 class="title">Removed</h1>
+          <p class="subtitle">Ask the admin if this was a mistake</p>
+          <button class="btn btn-ghost" id="btn-rejoin">Start over</button>
+        </div>
+      </main>
+    `;
+    document.getElementById('btn-rejoin')?.addEventListener('click', () => {
+      state.screen = 'roll';
+      render();
+    });
+    return;
+  }
+
+  if (state.screen === 'race') {
+    // Strictly: timer, up to 5 cars on simple track, and 1 line of text
+    app.innerHTML = `
+      <main class="race-screen">
+        <div class="timer-display" id="timer-el">2:00</div>
+
+        <div class="track-wrap">
+          <canvas class="race-canvas" id="race-canvas"></canvas>
+          <div class="countdown-big" id="countdown-el" style="display:${state.phase === 'countdown' ? 'grid' : 'none'}">3</div>
+        </div>
+
+        <div class="tape-box" id="tape-box">
+          <div class="tape-anchor"></div>
+          <div class="tape-line" id="tape-line"></div>
+          <input
+            id="block-input"
+            class="hidden-input"
+            type="text"
+            autocomplete="new-password"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+        </div>
+      </main>
+    `;
+
+    // Block paste, drop, and autofill
+    const blockInput = document.getElementById('block-input');
+    const tapeBox = document.getElementById('tape-box');
+    const block = (e) => e.preventDefault();
+    blockInput?.addEventListener('paste', block);
+    blockInput?.addEventListener('drop', block);
+    blockInput?.addEventListener('copy', block);
+    blockInput?.addEventListener('cut', block);
+    tapeBox?.addEventListener('click', () => blockInput?.focus());
+    tapeBox?.addEventListener('paste', block);
+    tapeBox?.addEventListener('contextmenu', block);
+
+    updateTape();
+    updateClock();
+    startTrackLoop();
+    blockInput?.focus();
   }
 }
 
-function showResultsModal(res) {
-  removeResults();
-  const suffix = res.place === 1 ? '1st' : res.place === 2 ? '2nd' : res.place === 3 ? '3rd' : `${res.place}th`;
-  const overlay = document.createElement('div');
-  overlay.className = 'results-overlay';
-  overlay.id = 'results-overlay';
-  overlay.innerHTML = `
-    <div class="results-card">
-      <div class="results-head">
-        <div>
-          <div class="results-place ${res.place === 1 ? 'win' : ''}">${suffix} Place</div>
-          <div style="color:var(--text-dim);font-size:13px;margin-top:2px">
-            ${escapeHtml(getTrackById(res.trackId).name)} · ${res.wpm} WPM · ${res.accuracy}% Acc · ${formatTime(res.elapsed)}
-          </div>
-        </div>
-      </div>
+function registerPlayer() {
+  const chosenCar = CARS[state.carIndex]?.id || CARS[0].id;
+  socket.emit(
+    'player:register',
+    {
+      roll: state.roll,
+      name: state.name,
+      deviceToken: state.deviceToken,
+      carId: chosenCar,
+    },
+    (res) => {
+      if (!res?.ok) {
+        state.error = res?.error || 'Could not join.';
+        render();
+        return;
+      }
+      localStorage.setItem('tr_roll', res.player.roll);
+      state.roll = res.player.roll;
+      state.name = res.player.name;
+      state.username = res.player.username;
+      state.error = '';
 
-      <div class="data-table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Pos</th><th>Driver</th><th>Car</th><th>WPM</th><th>Finish</th></tr></thead>
-          <tbody>
-            ${res.standings
-              .map(
-                (r) => `
-                  <tr class="${r.isPlayer ? 'is-player' : ''}">
-                    <td style="font-family:var(--font-mono);font-weight:700">#${r.place}</td>
-                    <td>${escapeHtml(r.name)}</td>
-                    <td style="color:var(--text-dim)">${escapeHtml(getCarById(r.carId).name)}</td>
-                    <td style="font-family:var(--font-mono)">${r.wpm}</td>
-                    <td style="font-family:var(--font-mono)">${r.finishTime != null ? formatTime(r.finishTime) : `${Math.round(r.progress * 100)}%`}</td>
-                  </tr>`
-              )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="results-actions">
-        <button class="secondary-cta" id="res-lobby">Tracks</button>
-        <button class="primary-cta" id="res-rematch">Race Again</button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(overlay);
-
-  document.getElementById('res-lobby')?.addEventListener('click', () => {
-    removeResults();
-    startIdle();
-    renderLobbyDOM();
-  });
-  document.getElementById('res-rematch')?.addEventListener('click', () => {
-    removeResults();
-    startRace();
-  });
+      if (res.activeHeat && res.text && res.player.status === 'racing') {
+        enterRaceState(res.activeHeat, res.text);
+      } else if (res.player.status === 'pending_approval') {
+        state.screen = 'pending';
+        render();
+      } else if (res.player.isLate || res.player.status === 'spectator') {
+        state.screen = 'spectator';
+        if (res.activeHeat) state.racers = res.activeHeat.players || [];
+        render();
+      } else {
+        state.screen = 'car';
+        render();
+      }
+    }
+  );
 }
 
-function bindGlobalKeys() {
-  window.addEventListener('keydown', (e) => {
-    const tag = document.activeElement?.tagName;
-    if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return;
+/* ---- Car Carousel Preview (reuses drawCar) ---- */
+function startCarouselPreview(carId) {
+  const canvas = document.getElementById('car-preview');
+  if (!canvas) return;
+  let last = performance.now();
+  let spin = 0;
 
-    if (engine.phase === 'idle' && e.key === 'Enter') {
-      e.preventDefault();
-      startRace();
-      return;
-    }
+  const frame = (ts) => {
+    const dt = Math.min(0.05, (ts - last) / 1000);
+    last = ts;
+    spin += dt * 7;
 
-    if (engine.phase === 'finished' && e.key === 'Enter') {
-      e.preventDefault();
-      startRace();
-      return;
-    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = 340;
+    const h = 150;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
 
-    if (engine.phase === 'countdown' || engine.phase === 'racing') {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        startIdle();
-        renderLobbyDOM();
-        return;
-      }
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        engine.activateNitro();
-        return;
-      }
-      if (e.key === 'Backspace') {
-        e.preventDefault();
-        engine.handleInput('BACKSPACE');
-        return;
-      }
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key.length === 1) {
-        e.preventDefault();
-        engine.handleInput(e.key);
-      }
-    }
-  });
+    // Minimal horizon line
+    ctx.strokeStyle = '#232a38';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(20, 108);
+    ctx.lineTo(w - 20, 108);
+    ctx.stroke();
+
+    drawCar(ctx, {
+      x: w / 2,
+      y: 86,
+      scale: 1.55,
+      carId,
+      paintId: getCarById(carId).defaultPaint,
+      wheelSpin: spin,
+      bob: Math.sin(ts * 0.009) * 1.4,
+      showHeadlights: false,
+      time: ts / 1000,
+    });
+
+    carouselRafId = requestAnimationFrame(frame);
+  };
+  carouselRafId = requestAnimationFrame(frame);
 }
 
-mountShell();
+/* ---- Single-Line Right-to-Left Scrolling Tape ---- */
+function updateTape() {
+  const line = document.getElementById('tape-line');
+  if (!line || !state.text) return;
+
+  const idx = state.correctChars;
+  const start = Math.max(0, idx - 24);
+  const end = Math.min(state.text.length, idx + 70);
+
+  const before = state.text.slice(start, idx);
+  const current = state.text[idx] || '';
+  const after = state.text.slice(idx + 1, end);
+
+  line.innerHTML =
+    `<span class="tape-done" id="tape-before">${escapeHtml(before)}</span>` +
+    `<span class="${state.errorActive ? 'tape-err' : 'tape-cur'}">${escapeHtml(current === ' ' ? '·' : current)}</span>` +
+    `<span class="tape-rest">${escapeHtml(after)}</span>`;
+
+  const beforeEl = document.getElementById('tape-before');
+  const offset = beforeEl ? beforeEl.getBoundingClientRect().width : 0;
+  line.style.transform = `translateX(${-offset}px)`;
+}
+
+function updateClock() {
+  const nowServer = Date.now() + state.serverOffsetMs;
+  const timerEl = document.getElementById('timer-el');
+  const cdEl = document.getElementById('countdown-el');
+
+  if (state.phase === 'countdown') {
+    const left = Math.max(0, state.startTimeMs - nowServer);
+    const num = Math.max(1, Math.ceil(left / 1000));
+    if (cdEl) {
+      cdEl.style.display = 'grid';
+      cdEl.textContent = String(num);
+    }
+    if (timerEl) timerEl.textContent = '2:00';
+  } else if (state.phase === 'running') {
+    if (cdEl) cdEl.style.display = 'none';
+    const left = Math.max(0, state.endTimeMs - nowServer);
+    if (timerEl) timerEl.textContent = formatClock(left);
+  }
+}
+
+/* ---- Simple 5-Car Canvas Track (reuses drawCar) ---- */
+function startTrackLoop() {
+  const canvas = document.getElementById('race-canvas');
+  if (!canvas) return;
+  lastFrameTs = performance.now();
+
+  const frame = (ts) => {
+    const dt = Math.min(0.05, Math.max(0.001, (ts - lastFrameTs) / 1000));
+    lastFrameTs = ts;
+    updateClock();
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(320, Math.round(rect.width));
+    const h = Math.max(180, Math.round(rect.height));
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Plain dark asphalt track
+    ctx.fillStyle = '#0d1016';
+    ctx.fillRect(0, 0, w, h);
+
+    const racers = state.racers || [];
+    const laneCount = Math.max(1, Math.min(5, racers.length || 1));
+    const laneH = h / laneCount;
+
+    // Leader-relative horizontal track scale (never hits the edge in 2 mins)
+    const maxChars = Math.max(120, ...racers.map((r) => r.correctChars || 0), state.correctChars || 0);
+    const trackScale = Math.max(250, maxChars * 1.15);
+
+    for (let i = 1; i < laneCount; i++) {
+      ctx.strokeStyle = '#1b2230';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([18, 22]);
+      ctx.beginPath();
+      ctx.moveTo(0, i * laneH);
+      ctx.lineTo(w, i * laneH);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    const usableW = Math.max(120, w - 180);
+    const carScale = Math.max(0.55, Math.min(0.95, laneH / 58));
+
+    racers.slice(0, 5).forEach((r, idx) => {
+      const targetChars = r.roll === state.roll ? Math.max(state.correctChars, r.correctChars) : r.correctChars;
+      const targetNorm = Math.min(1, targetChars / trackScale);
+      const prevNorm = state.smoothProgress.get(r.roll) ?? 0;
+      const smooth = prevNorm + (targetNorm - prevNorm) * Math.min(1, dt * 8);
+      state.smoothProgress.set(r.roll, smooth);
+
+      const speed = state.phase === 'running' ? Math.max(2, (r.wpm || 0) * 0.22) : 0;
+      const spin = (state.wheelSpin.get(r.roll) || 0) + dt * speed;
+      state.wheelSpin.set(r.roll, spin);
+
+      const laneY = idx * laneH + laneH * 0.56;
+      const carX = 86 + smooth * usableW;
+      const bounce = state.phase === 'running' ? Math.sin(ts * 0.018 + idx * 1.7) * 1.2 : 0;
+
+      if (r.roll === state.roll) {
+        ctx.fillStyle = 'rgba(0,212,255,0.06)';
+        ctx.fillRect(0, idx * laneH, w, laneH);
+      }
+
+      drawCar(ctx, {
+        x: carX,
+        y: laneY,
+        scale: carScale,
+        carId: r.carId || 'williams-fw46',
+        paintId: getCarById(r.carId || 'williams-fw46').defaultPaint,
+        wheelSpin: spin,
+        nitro: false,
+        errorFlash: r.errorActive ? 0.8 : 0,
+        bob: bounce,
+        showHeadlights: false,
+        time: ts / 1000,
+      });
+
+      // Username label
+      ctx.font = '500 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = r.roll === state.roll ? '#00d4ff' : '#8b96a9';
+      ctx.textAlign = 'left';
+      ctx.fillText(r.username || r.name || '', 16, laneY - 12 * carScale);
+    });
+
+    raceRafId = requestAnimationFrame(frame);
+  };
+
+  raceRafId = requestAnimationFrame(frame);
+}
+
+/* ---- Keyboard Handling ---- */
+window.addEventListener('keydown', (e) => {
+  if (state.screen !== 'race' || state.phase !== 'running') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+  if (e.key === 'Backspace') {
+    e.preventDefault();
+    if (state.errorActive) {
+      state.errorActive = false;
+      updateTape();
+    }
+    socket.emit('race:key', { type: 'backspace' });
+    return;
+  }
+
+  if (e.key.length === 1) {
+    e.preventDefault();
+    if (state.errorActive) {
+      sound.playError();
+      return;
+    }
+    const expected = state.text[state.correctChars];
+    if (e.key === expected) {
+      state.correctChars += 1;
+      sound.playKey(4);
+    } else {
+      state.errorActive = true;
+      sound.playError();
+    }
+    updateTape();
+    socket.emit('race:key', { type: 'char', char: e.key });
+  }
+});
+
+// Block paste globally during race
+window.addEventListener('paste', (e) => {
+  if (state.screen === 'race') e.preventDefault();
+});
+
+render();
